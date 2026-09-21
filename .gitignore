@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+data/
+output/
+tmp/
+*.log
+tools/gpt-web-gateway/auth/
+tools/gpt-web-gateway/.env
+tools/gpt-web-gateway/public/images/
+
+# Node portable copy sang tu prepare-portable.ps1, ~87 MB, khong phai source
+runtime/
+
+# Cong cu ben thu ba, co repo git rieng; cai lai bang git clone
+tools/gpt-web-gateway/
