@@ -98,6 +98,11 @@ Trích dẫn lấy từ **kết quả tìm kiếm**, không lấy từ lời mod
 nguồn. Sau khi có câu trả lời, chỉ giữ lại đoạn mà model thực sự dẫn bằng marker
 `[CG1]` / `[BT2]` / `[KNB3]` — nhờ vậy đoạn tìm nhầm không hiện ra giao diện.
 
+Câu hỏi ngoài phạm vi tài liệu vẫn được trả lời bằng hiểu biết chung của model,
+nhưng phải mở đầu bằng câu báo rõ và không được gắn mã đoạn. Backend trả thêm cờ
+`grounded` (= có đoạn được dẫn hay không) để giao diện gắn nhãn phân biệt hai loại
+câu trả lời.
+
 **Hạn chế đã biết:** tìm từ khóa yếu với câu hỏi khái niệm. Hỏi thẳng mã HS hoặc
 tên hàng có trong tiêu đề thì tốt; hỏi "biến tần điện mặt trời" thì không ra
 nhóm 85.04 vì không trùng mặt chữ với "máy biến đổi tĩnh điện". Muốn khá hơn

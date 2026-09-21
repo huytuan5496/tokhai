@@ -1709,8 +1709,9 @@ return
                 <h1>Hỏi đáp tài liệu</h1>
               </div>
               <p className="ask-intro">
-                Trả lời dựa trên chú giải HS, biểu thuế XNK và kho HS nội bộ trên máy này.
-                Không tìm được căn cứ thì báo là chưa trả lời được, không suy đoán.
+                Ưu tiên trả lời bằng chú giải HS, biểu thuế XNK và kho HS nội bộ trên máy này,
+                có dẫn nguồn kèm số trang. Câu hỏi nằm ngoài tài liệu vẫn được trả lời theo
+                hiểu biết chung của AI, nhưng gắn nhãn riêng để bạn không nhầm hai loại.
               </p>
               <form
                 className="ask-form"
@@ -1772,7 +1773,12 @@ return
                     <p>{entry.question}</p>
                   </div>
                   <div className="ask-answer">
-                    <strong>Trả lời</strong>
+                    <strong>
+                      Trả lời
+                      <span className={entry.grounded ? "ask-badge grounded" : "ask-badge free"}>
+                        {entry.grounded ? "Có căn cứ tài liệu" : "Kiến thức chung, không có trong tài liệu"}
+                      </span>
+                    </strong>
                     <p>{entry.answer}</p>
                   </div>
                   <div className="ask-sources">
@@ -1795,8 +1801,9 @@ return
                       </ul>
                     ) : (
                       <p className="muted">
-                        Câu trả lời không dẫn đoạn tài liệu nào. Hãy đọc kỹ phần trả lời:
-                        nhiều khả năng tài liệu hiện có chưa đủ căn cứ cho câu hỏi này.
+                        Không có đoạn tài liệu nào trên máy trả lời được câu hỏi này, nên
+                        phần trên là hiểu biết chung của AI. Chưa được kiểm chứng bằng chú
+                        giải HS hay biểu thuế — đừng dùng làm căn cứ khai báo.
                       </p>
                     )}
                   </div>
