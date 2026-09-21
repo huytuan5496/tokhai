@@ -1,0 +1,17 @@
+{
+  "name": "tokhai-mcp-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "tokhai-mcp": "server.js"
+  },
+  "scripts": {
+    "stdio": "node server.js",
+    "http": "node server.js --http"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.6.5"
+  }
+}
