@@ -161,6 +161,10 @@ Express, không database. Bản nháp lưu thành `data/draft-<uuid>.json` (ghi 
 | `reference-docs.js` | Danh mục tài liệu tham chiếu. |
 | `ask.js` | Hỏi đáp tài liệu: tìm chú giải/biểu thuế/kho HS rồi hỏi AI. |
 
+`mcp-server/` là công cụ tách rời, không thuộc app: một file `server.js` cho
+model đọc/ghi file và chạy lệnh trong thư mục cha của nó, qua stdio hoặc qua
+HTTP + tunnel cho ChatGPT. Xem `mcp-server/README.md`.
+
 ### Hai schema Zod, đừng nhầm
 
 `draftSchema` là tập trường cố định, dùng làm định dạng đầu ra bắt buộc cho AI.

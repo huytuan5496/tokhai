@@ -238,6 +238,73 @@ function CopyButton({ onCopy, title = "Copy" }) {
     </button>
   );
 }
+
+const renderAskInline = (value) => {
+  const parts = String(value || "").split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, index) => {
+    if (/^\*\*[^*]+\*\*$/.test(part)) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+};
+
+function AskAnswer({ text }) {
+  const lines = String(text || "").split(/\r?\n/);
+  return (
+    <div className="ask-answer-content">
+      {lines.map((line, index) => {
+        const value = line.trim();
+        if (!value) return <div className="ask-answer-gap" key={index} aria-hidden="true" />;
+
+        const bullet = /^[-*]\s+(.+)$/.exec(value);
+        if (bullet) {
+          return (
+            <div className="ask-answer-line ask-answer-bullet" key={index}>
+              <span className="ask-list-marker">•</span>
+              <span>{renderAskInline(bullet[1])}</span>
+            </div>
+          );
+        }
+
+        const numbered = /^(\d+)\.\s+(.+)$/.exec(value);
+        if (numbered) {
+          return (
+            <div className="ask-answer-line ask-answer-numbered" key={index}>
+              <span className="ask-list-marker">{numbered[1]}.</span>
+              <span>{renderAskInline(numbered[2])}</span>
+            </div>
+          );
+        }
+
+        const heading = /^(#{1,3})\s+(.+)$/.exec(value);
+        if (heading) {
+          return (
+            <div className="ask-answer-section-title" key={index}>
+              {renderAskInline(heading[2])}
+            </div>
+          );
+        }
+
+        const boldLine = /^\*\*(.+)\*\*$/.exec(value);
+        if (boldLine) {
+          return (
+            <div className="ask-answer-section-title" key={index}>
+              {renderAskInline(value)}
+            </div>
+          );
+        }
+
+        return (
+          <div className="ask-answer-line" key={index}>
+            {renderAskInline(value)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 const ecusChoices = {
   currency: ["USD", "VND", "EUR", "CNY", "JPY", "KRW", "GBP"],
   incoterm: ["EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP"],
@@ -1779,7 +1846,7 @@ return
                         {entry.grounded ? "Có căn cứ tài liệu" : "Kiến thức chung, không có trong tài liệu"}
                       </span>
                     </strong>
-                    <p>{entry.answer}</p>
+                    <AskAnswer text={entry.answer} />
                   </div>
                   <div className="ask-sources">
                     <strong>
