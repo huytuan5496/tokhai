@@ -34,6 +34,7 @@ Hỗ trợ hai kiểu kết nối:
 | `MCP_COMMAND_TIMEOUT_MS` | `60000` | Giới hạn thời gian mỗi lệnh |
 | `MCP_MAX_OUTPUT_BYTES` | `200000` | Cắt output dài |
 | `MCP_MAX_FILE_BYTES` | `2000000` | Từ chối file lớn hơn mức này |
+| `MCP_DENY` | `.env,.git,data,output,node_modules,tools/gpt-web-gateway` | **Chặn ngay cả khi nằm trong thư mục gốc.** Đặt `MCP_DENY=""` để bỏ |
 
 ## Chạy với client local (stdio)
 
@@ -101,9 +102,12 @@ Khi tunnel mở, endpoint này **nằm trên internet**. Cần hiểu rõ:
 - **`MCP_SHELL=full` là quyền thực thi code từ xa.** Danh sách cho phép chỉ là gờ
   giảm tốc, không phải tường: một lệnh như `node -e "..."` vẫn làm được mọi thứ nếu
   `node` nằm trong danh sách. Ranh giới thật vẫn là token.
-- **Chọn `MCP_ROOT` hẹp nhất có thể.** Đừng trỏ vào thư mục chứa `.env`, khóa API
-  hay chứng từ thật của khách. Tool chặn đường dẫn ra ngoài thư mục gốc, kể cả qua
-  symlink, nhưng bên trong thì không giới hạn.
+- **`MCP_DENY` là lớp chặn thứ hai, bên trong thư mục gốc.** Dùng khi `MCP_ROOT`
+  buộc phải bao trùm cả file nhạy cảm. Mặc định chặn `.env` (khóa API), `data/`
+  (chứng từ thật), `output/` (bản đóng gói có chứa bản sao `.env`) và `.git/`.
+  Lớp chặn áp dụng cho mọi tool, kể cả khi duyệt hoặc tìm kiếm đệ quy.
+- **Chọn `MCP_ROOT` hẹp nhất có thể.** Tool chặn đường dẫn ra ngoài thư mục gốc,
+  kể cả qua symlink. Bên trong thì chỉ còn `MCP_DENY` bảo vệ.
 - **Tắt tunnel khi không dùng.** URL `trycloudflare.com` là công khai, không có
   xác thực ở tầng Cloudflare.
 

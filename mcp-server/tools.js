@@ -2,7 +2,7 @@ import { exec } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { checkCommand, clip, config, relative, safePath, ToolError } from "./safety.js";
+import { checkCommand, clip, config, isDenied, relative, safePath, ToolError } from "./safety.js";
 
 const text = (value) => ({ content: [{ type: "text", text: String(value) }] });
 const failed = (message) => ({
@@ -26,6 +26,7 @@ async function walk(dir, depth, results, limit) {
     if (results.length >= limit) return;
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const full = path.join(dir, entry.name);
+    if (isDenied(full)) continue;
     results.push({ path: relative(full), directory: entry.isDirectory() });
     if (entry.isDirectory()) await walk(full, depth - 1, results, limit);
   }

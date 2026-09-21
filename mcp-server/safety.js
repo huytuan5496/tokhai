@@ -15,6 +15,12 @@ export const config = {
   commandTimeoutMs: Number(process.env.MCP_COMMAND_TIMEOUT_MS || 60000),
   maxOutputBytes: Number(process.env.MCP_MAX_OUTPUT_BYTES || 200000),
   maxFileBytes: Number(process.env.MCP_MAX_FILE_BYTES || 2000000),
+  // Chan ngay ca khi nam trong thu muc goc. Dat MCP_DENY="" de bo hoan toan.
+  deny: (process.env.MCP_DENY ??
+    ".env,.git,data,output,node_modules,tools/gpt-web-gateway")
+    .split(",")
+    .map((entry) => entry.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean),
 };
 
 export class ToolError extends Error {}
@@ -45,7 +51,27 @@ export async function safePath(input, { mustExist = false } = {}) {
   }
   if (!inside(real))
     throw new ToolError("Đường dẫn trỏ ra ngoài thư mục cho phép qua symlink.");
+  checkDenied(real);
   return real;
+}
+
+// Khoa API trong .env va chung tu that trong data/ khong duoc ra khoi may,
+// ke ca khi thu muc goc bao trum chung.
+export function isDenied(target) {
+  const rel = path.relative(config.root, target).replace(/\\/g, "/");
+  if (!rel || rel.startsWith("..")) return false;
+  return config.deny.some((entry) => rel === entry || rel.startsWith(entry + "/"));
+}
+
+function checkDenied(target) {
+  const rel = path.relative(config.root, target).replace(/\\/g, "/");
+  if (!rel || rel.startsWith("..")) return;
+  for (const entry of config.deny)
+    if (rel === entry || rel.startsWith(entry + "/"))
+      throw new ToolError(
+        `"${rel}" nằm trong danh sách chặn (MCP_DENY=${config.deny.join(",")}). ` +
+          "Chứa khóa API hoặc dữ liệu nhạy cảm nên không expose qua MCP.",
+      );
 }
 
 export function checkCommand(command) {
