@@ -37,6 +37,7 @@ Toàn bộ UI nằm trong một file: `src/App.jsx` (~3100 dòng) + `src/style.c
 | `/tao-to-khai-moi` | Màn chính (mặc định) |
 | `/lich-su-to-khai` | Bản nháp đã lưu |
 | `/goi-y-ma-hs` | Tra HS và thuế cho một sản phẩm |
+| `/hoi-dap` | Hỏi đáp có dẫn chứng từ tài liệu local |
 | `/tai-lieu-phan-mem` | Kho tài liệu tham chiếu |
 
 **Tầng 2 — tab làm việc** trong `/tao-to-khai-moi` (`workTabs`, state `tab`):
@@ -81,6 +82,27 @@ Tab `general` và `items` trùng nội dung với form ECUS, còn lại từ b�
 - Ô ECUS tự tính (biểu thuế, thuế suất, tiền thuế) vẫn phải có mặt trong `ecusGoodsColumns`, kể cả khi app không có dữ liệu — bỏ đi là lệch cột khi dán.
 - Ô trong `<details>` đóng bị loại khỏi chuỗi. Mở/đóng "Thông tin bổ sung" làm đổi số lượng giá trị copy.
 
+## Hỏi đáp tài liệu
+
+`server/ask.js`. Tìm trong kho local rồi mới hỏi AI, câu trả lời phải dẫn nguồn.
+
+Ba nguồn: chú giải HS 1.271 nhóm (`data/hs-explanatory-notes.json`, mỗi nhóm có
+excerpt kèm số trang), biểu thuế qua `findTariffMatches()`, kho HS nội bộ qua
+`findHsMatches()`.
+
+Tìm kiếm là lexical có IDF: **giữ nguyên dấu tiếng Việt** (bỏ dấu thì "nấu" và
+"nâu" lẫn nhau), ưu tiên cụm hai âm tiết, chỉ hạ về không dấu khi người dùng gõ
+không dấu. Câu hỏi nhắc thẳng mã HS được cộng điểm mạnh.
+
+Trích dẫn lấy từ **kết quả tìm kiếm**, không lấy từ lời model, nên không thể bịa
+nguồn. Sau khi có câu trả lời, chỉ giữ lại đoạn mà model thực sự dẫn bằng marker
+`[CG1]` / `[BT2]` / `[KNB3]` — nhờ vậy đoạn tìm nhầm không hiện ra giao diện.
+
+**Hạn chế đã biết:** tìm từ khóa yếu với câu hỏi khái niệm. Hỏi thẳng mã HS hoặc
+tên hàng có trong tiêu đề thì tốt; hỏi "biến tần điện mặt trời" thì không ra
+nhóm 85.04 vì không trùng mặt chữ với "máy biến đổi tĩnh điện". Muốn khá hơn
+phải thêm embedding.
+
 ## Mô hình dữ liệu
 
 `shared/model.js` dùng chung cho cả frontend và backend.
@@ -108,6 +130,7 @@ Express, không database. Bản nháp lưu thành `data/draft-<uuid>.json` (ghi 
 | `POST /api/extract` | Bóc dữ liệu, `mode` = `auto` / `local` / `ai` |
 | `GET /api/extract-progress/:id` | Tiến độ theo từng chặng |
 | `POST /api/hs-suggest` | Gợi ý HS cho một sản phẩm |
+| `POST /api/ask` | Hỏi đáp có dẫn chứng từ tài liệu local |
 | `GET`/`POST /api/hs-knowledge` | Kho HS nội bộ |
 | `POST /api/tariff-item` | Tra biểu thuế cho một dòng hàng |
 | `POST /api/compare` | Đối chiếu với tờ khai mẫu |
@@ -131,6 +154,7 @@ Express, không database. Bản nháp lưu thành `data/draft-<uuid>.json` (ghi 
 | `compare.js` | So bản nháp với tờ khai mẫu. |
 | `export.js` / `template.js` | Sinh workbook Excel. |
 | `reference-docs.js` | Danh mục tài liệu tham chiếu. |
+| `ask.js` | Hỏi đáp tài liệu: tìm chú giải/biểu thuế/kho HS rồi hỏi AI. |
 
 ### Hai schema Zod, đừng nhầm
 

@@ -12,6 +12,7 @@ import {
   sheetText,
 } from "./documents.js";
 import { clientDraftSchema } from "./ai.js";
+import { askDocuments } from "./ask.js";
 import { runPipeline, suggestHsProduct } from "./pipeline.js";
 import { aiConfig } from "./ai-config.js";
 import { exportWorkbook } from "./export.js";
@@ -283,6 +284,21 @@ app.post("/api/hs-suggest", async (req, res) => {
   } finally {
     aiBusy = false;
     if (progressId) setTimeout(() => extractProgress.delete(progressId), 10 * 60 * 1000).unref?.();
+  }
+});
+app.post("/api/ask", async (req, res) => {
+  const { question } = req.body;
+  if (typeof question !== "string" || !question.trim() || question.trim().length > 2000)
+    return res.status(400).json({ error: "Nhập câu hỏi từ 1 đến 2.000 ký tự." });
+  if (aiBusy)
+    return res.status(409).json({ error: "Đang xử lý một lượt AI. Chờ hoàn tất trước khi hỏi tiếp." });
+  aiBusy = true;
+  const controller = new AbortController();
+  res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+  try {
+    res.json(await askDocuments(question, { signal: controller.signal }));
+  } finally {
+    aiBusy = false;
   }
 });
 function ref(id) {

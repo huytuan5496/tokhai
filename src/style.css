@@ -3709,3 +3709,132 @@ main {
   .ecus-workflow-steps button { font-size: 10px; }
   .ecus-native-sheet { min-width: 690px; }
 }
+
+/* Trang hoi dap tai lieu */
+.ask-page {
+  max-width: 980px;
+}
+
+.ask-intro {
+  color: #52677a;
+  font-size: 13px;
+  margin: 8px 0 16px;
+  line-height: 1.6;
+}
+
+.ask-form textarea {
+  width: 100%;
+  min-height: 74px;
+  border: 1px solid #9eacb9;
+  background: #fff;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  box-shadow: inset 1px 1px 2px rgba(31, 41, 51, 0.1);
+}
+
+.ask-form textarea:focus {
+  border-color: #1d6da1;
+  outline: none;
+  box-shadow: inset 1px 1px 2px rgba(31, 41, 51, 0.12), 0 0 0 2px #bcdcf5;
+}
+
+.ask-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.ask-form-actions span {
+  color: #7b8794;
+  font-size: 11px;
+}
+
+.ask-entry {
+  border: 1px solid #9eacb9;
+  background: #f5f8fb;
+  box-shadow: inset 1px 1px 0 #fff;
+  margin-top: 14px;
+  padding: 14px 16px;
+}
+
+.ask-entry > div + div {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #ccd7e1;
+}
+
+.ask-entry strong {
+  display: block;
+  color: #12304a;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  margin-bottom: 5px;
+}
+
+.ask-question p {
+  color: #1f2933;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ask-answer p {
+  color: #1f2933;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-sources ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.ask-source {
+  border-left: 3px solid #8ea4b8;
+  background: #fff;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.ask-source.chu-giai {
+  border-left-color: #0f766e;
+}
+
+.ask-source.bieu-thue {
+  border-left-color: #1d6da1;
+}
+
+.ask-source.kho-noi-bo {
+  border-left-color: #c2410c;
+}
+
+.ask-source span {
+  display: block;
+  color: #1f2933;
+}
+
+.ask-source small {
+  display: block;
+  color: #64748b;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.ask-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #c4d0db;
+  color: #8a5d00;
+  font-size: 11px;
+  line-height: 1.6;
+}

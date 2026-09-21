@@ -31,6 +31,7 @@ import {
   ChevronDown,
   MoreHorizontal,
   FileSearch,
+  MessageCircleQuestion,
   BookOpen,
   Quote,
   Maximize2,
@@ -62,6 +63,7 @@ const appRoutes = [
   ["new", "/tao-to-khai-moi", "Tạo tờ khai mới", FileText],
   ["history", "/lich-su-to-khai", "Lịch sử tờ khai", ClipboardList],
   ["hs", "/goi-y-ma-hs", "Gợi ý mã HS và thuế", FileSearch],
+  ["ask", "/hoi-dap", "Hỏi đáp tài liệu", MessageCircleQuestion],
   ["docs", "/tai-lieu-phan-mem", "Tài liệu phần mềm", CircleHelp],
 ];
 const defaultRoute = "/tao-to-khai-moi";
@@ -731,6 +733,8 @@ export default function App() {
   const [hsType, setHsType] = useState("import");
   const [hsResult, setHsResult] = useState(null);
   const [hsConfirmCode, setHsConfirmCode] = useState("");
+  const [askText, setAskText] = useState("");
+  const [askLog, setAskLog] = useState([]);
   const [savingHsIndex, setSavingHsIndex] = useState(null);
   const [activeNoteModal, setActiveNoteModal] = useState(null);
   const [activeNoteTab, setActiveNoteTab] = useState("chugiai");
@@ -897,6 +901,15 @@ return
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     if (!options.silent)
       setNotice("Đã tải script AutoHotkey. Chạy script rồi dùng Ctrl + Alt + C trong ECUS.");
+  }
+  async function askDocs() {
+    const question = askText.trim();
+    if (!question) return;
+    await task("Đang tra tài liệu", async () => {
+      const result = await api("/api/ask", { question });
+      setAskLog((log) => [{ ...result, id: Date.now() }, ...log]);
+      setAskText("");
+    });
   }
   async function refreshSaved() {
     const data = await api("/api/drafts");
@@ -1688,6 +1701,111 @@ return
                   <ul>{hsResult.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
                 {hsResult.processing.trace && <details className="hs-trace"><summary>Nhật ký xử lý</summary><code>{hsResult.processing.trace}</code></details>}
               </div>}
+            </section>
+          ) : route === "/hoi-dap" ? (
+            <section className="ask-page">
+              <div className="hs-page-heading">
+                <MessageCircleQuestion size={23} />
+                <h1>Hỏi đáp tài liệu</h1>
+              </div>
+              <p className="ask-intro">
+                Trả lời dựa trên chú giải HS, biểu thuế XNK và kho HS nội bộ trên máy này.
+                Không tìm được căn cứ thì báo là chưa trả lời được, không suy đoán.
+              </p>
+              <form
+                className="ask-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  askDocs();
+                }}
+              >
+                <textarea
+                  aria-label="Câu hỏi"
+                  value={askText}
+                  maxLength={2000}
+                  disabled={!!busy}
+                  rows={3}
+                  placeholder="Ví dụ: nhóm 8504 gồm những mặt hàng nào? · lúa mì nhập khẩu chịu VAT bao nhiêu?"
+                  onChange={(event) => setAskText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      askDocs();
+                    }
+                  }}
+                />
+                <div className="ask-form-actions">
+                  <span>Ctrl + Enter để gửi</span>
+                  <button
+                    className="button primary"
+                    type="submit"
+                    disabled={!!busy || !config || !askText.trim()}
+                  >
+                    {busy ? <LoaderCircle size={16} className="spin" /> : <MessageCircleQuestion size={16} />}
+                    Hỏi
+                  </button>
+                </div>
+              </form>
+              {busy && (
+                <div className="busy" role="status">
+                  <LoaderCircle size={16} className="spin" />
+                  {busy}
+                  <button type="button" onClick={() => abortRef.current?.abort()}>Hủy</button>
+                </div>
+              )}
+              {error && (
+                <div className="hs-feedback error" role="alert">
+                  <AlertTriangle size={17} />
+                  {error}
+                </div>
+              )}
+              {!askLog.length && !busy && (
+                <div className="hs-search-empty">
+                  <MessageCircleQuestion size={32} />
+                  <span>Chưa có câu hỏi nào</span>
+                </div>
+              )}
+              {askLog.map((entry) => (
+                <article className="ask-entry" key={entry.id}>
+                  <div className="ask-question">
+                    <strong>Hỏi</strong>
+                    <p>{entry.question}</p>
+                  </div>
+                  <div className="ask-answer">
+                    <strong>Trả lời</strong>
+                    <p>{entry.answer}</p>
+                  </div>
+                  <div className="ask-sources">
+                    <strong>
+                      Nguồn được dẫn <span className="count">{entry.citations.length}</span>
+                      {entry.retrieved > entry.citations.length && (
+                        <small className="ask-retrieved">
+                          {" "}tìm thấy {entry.retrieved} đoạn, câu trả lời dẫn {entry.citations.length}
+                        </small>
+                      )}
+                    </strong>
+                    {entry.citations.length ? (
+                      <ul>
+                        {entry.citations.map((citation, index) => (
+                          <li key={index} className={`ask-source ${citation.kind}`}>
+                            <span>{citation.label}</span>
+                            <small>{citation.detail}</small>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="muted">
+                        Câu trả lời không dẫn đoạn tài liệu nào. Hãy đọc kỹ phần trả lời:
+                        nhiều khả năng tài liệu hiện có chưa đủ căn cứ cho câu hỏi này.
+                      </p>
+                    )}
+                  </div>
+                  <p className="ask-note">
+                    Mã HS và thuế suất ở đây là gợi ý tra cứu, không phải kết luận pháp lý.
+                    Người khai phải đối chiếu lại biểu thuế và chính sách áp dụng.
+                  </p>
+                </article>
+              ))}
             </section>
           ) : route === "/bo-tai-lieu-mau" ? (
             <section className="history-page library-page">
