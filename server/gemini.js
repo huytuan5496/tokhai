@@ -97,7 +97,7 @@ export async function extractGemini(files, type, transport, signal, schema, opti
       return result;
     }
   }
-  throw lastError || Object.assign(new Error("Gemini chưa trả kết quả."), { code: "GEMINI_ERROR" });
+  throw lastError || Object.assign(new Error("AI free chưa trả kết quả."), { code: "GEMINI_ERROR" });
 }
 
 async function extractGeminiOnce(files, type, transport, signal, schema, options = {}) {
@@ -107,7 +107,7 @@ async function extractGeminiOnce(files, type, transport, signal, schema, options
     model = process.env.GEMINI_MODEL || "gemini-3.6-flash",
   } = options;
   if (!key) throw Object.assign(new Error("Chưa cấu hình GEMINI_API_KEY."), { status: 503, code: "MISSING_API_KEY" });
-  if (!/^[a-zA-Z0-9._-]+$/.test(model)) throw new Error("Tên model Gemini không hợp lệ.");
+  if (!/^[a-zA-Z0-9._-]+$/.test(model)) throw new Error("Tên model AI free không hợp lệ.");
   const response = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -117,7 +117,7 @@ async function extractGeminiOnce(files, type, transport, signal, schema, options
   let data;
   try { data = await response.json(); }
   catch {
-    throw Object.assign(new Error("Gemini trả phản hồi không đọc được."), { status: response.status, code: "INVALID_RESPONSE" });
+    throw Object.assign(new Error("AI free trả phản hồi không đọc được."), { status: response.status, code: "INVALID_RESPONSE" });
   }
   if (!response.ok) {
     // Never propagate provider messages which may echo submitted credentials or documents.
@@ -125,14 +125,14 @@ async function extractGeminiOnce(files, type, transport, signal, schema, options
     const code = /^[A-Z0-9_]+$/.test(reason || "") ? reason : /^[A-Z0-9_]+$/.test(data.error?.status || "") ? data.error.status : "GEMINI_ERROR";
     const retryAfter = response.headers?.get("retry-after");
     const retryAfterMs = retryAfter ? (/^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now())) : 0;
-    throw Object.assign(new Error("Gemini từ chối yêu cầu."), { status: response.status, code, retryAfterMs: Number.isFinite(retryAfterMs) ? retryAfterMs : 0 });
+    throw Object.assign(new Error("AI free từ chối yêu cầu."), { status: response.status, code, retryAfterMs: Number.isFinite(retryAfterMs) ? retryAfterMs : 0 });
   }
   const candidate = data.candidates?.[0];
-  if (candidate?.finishReason !== "STOP") throw Object.assign(new Error("Gemini chưa trả dữ liệu hoàn chỉnh."), { code: "INCOMPLETE_RESPONSE" });
+  if (candidate?.finishReason !== "STOP") throw Object.assign(new Error("AI free chưa trả dữ liệu hoàn chỉnh."), { code: "INCOMPLETE_RESPONSE" });
   const text = candidate.content?.parts?.filter((p) => !p.thought && typeof p.text === "string").map((p) => p.text).join("");
   let result;
   try { result = schema.parse(JSON.parse(text)); }
-  catch { throw Object.assign(new Error("Kết quả Gemini không đúng cấu trúc tờ khai."), { code: "INVALID_AI_OUTPUT" }); }
+  catch { throw Object.assign(new Error("Kết quả AI free không đúng cấu trúc tờ khai."), { code: "INVALID_AI_OUTPUT" }); }
   result.type = type;
   result.transport = transport;
   result.mode = "ai";

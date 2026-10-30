@@ -9,8 +9,8 @@ import { inspectFile, extractLocal } from "../server/documents.js";
 import { runPipeline, suggestHsProduct } from "../server/pipeline.js";
 import { draftSchema } from "../server/ai.js";
 import { extractPriorityAI } from "../server/priority-ai.js";
-import { applyHsKnowledge, loadHsKnowledge, rememberHs } from "../server/hs-knowledge.js";
-import { applyTariffHsAndTaxes, findTariffMatches } from "../server/hs-tariff.js";
+import { applyHsKnowledge, findHsMatches, loadHsKnowledge, rememberHs } from "../server/hs-knowledge.js";
+import { analyzePrincipalFunction, applyTariffHsAndTaxes, findTariffMatches } from "../server/hs-tariff.js";
 
 process.env.TARIFF_XLSX_PATH = path.join(os.tmpdir(), "missing-tariff.xlsx");
 process.env.TARIFF_CACHE_FILE = path.join(os.tmpdir(), "missing-tariff-cache.json");
@@ -113,6 +113,73 @@ test("mã HS người dùng sửa tay được ưu tiên từ kho HS nội bộ"
   assert.match(result.draft.items[0].hsReason, /Từng dùng HS này cho mặt hàng tương tự/);
 });
 
+test("kho HS nội bộ không được nhầm mã ngắn AP với chữ áp trong điện áp", () => {
+  const entries = [{
+    id: "ap-history",
+    hsCode: "85362012",
+    code: "AP",
+    model: "",
+    description: "Aptomat, bộ ngắt mạch tự động, dòng điện 25A, 600V",
+    rawSample: "AP#&Aptomat, bộ ngắt mạch tự động, dòng điện 25A, 600V",
+    origin: "CN",
+    uses: 3,
+  }];
+  const item = {
+    ...emptyItem(),
+    code: "AP",
+    description: "Tủ lưu trữ kem hàn thông minh, model SM-SE300P, điện áp AC 220V/50Hz, công suất 2,2kW",
+  };
+  const matches = findHsMatches(item, entries, 5, { reliableOnly: true });
+  assert.equal(matches.length, 0);
+});
+
+test("mô tả bổ sung thuộc tính phụ không được phá core match của tên hàng", () => {
+  const entries = [{
+    id: "whiteboard-history",
+    hsCode: "96100090",
+    code: "",
+    model: "",
+    description: "Bảng trắng di động, dùng để viết kế hoạch sản xuất biến tần, mới 100%",
+    rawSample: "Bảng trắng di động, dùng để viết kế hoạch sản xuất biến tần, mới 100%",
+    origin: "CN",
+    uses: 2,
+  }];
+  const item = {
+    ...emptyItem(),
+    description: "Bảng trắng di động",
+    primaryDescription: "Bảng trắng di động",
+    supplementalDescription: "có bánh xe",
+  };
+  const [match] = findHsMatches(item, entries, 5, { reliableOnly: true });
+  assert.equal(match.hsCode, "96100090");
+  assert.equal(match.strongMatch, true);
+  assert.equal(match.matchKind, "description-phrase");
+  assert.ok(match.score >= 0.8);
+});
+
+test("kho HS nội bộ vẫn ưu tiên khi mã hàng và model trùng chính xác", () => {
+  const entries = [{
+    id: "inverter-history",
+    hsCode: "85044090",
+    code: "MIC-3300",
+    model: "MIC 3300TL-X2(Pro)",
+    description: "PV grid inverter",
+    origin: "VN",
+    uses: 2,
+  }];
+  const item = {
+    ...emptyItem(),
+    code: "MIC-3300",
+    model: "MIC 3300TL-X2(Pro)",
+    description: "Solar grid inverter for PV system",
+    origin: "VN",
+  };
+  const [match] = findHsMatches(item, entries, 5, { reliableOnly: true });
+  assert.equal(match.hsCode, "85044090");
+  assert.equal(match.strongMatch, true);
+  assert.equal(match.matchKind, "exact-code-model");
+});
+
 test("lưu trùng HS người dùng xác nhận không làm phình kho nội bộ", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "customs-hs-dedupe-"));
   process.env.HS_KNOWLEDGE_DIR = directory;
@@ -180,6 +247,55 @@ test("biểu thuế là nguồn HS và thuế ưu tiên sau kho nội bộ", asy
   assert.ok(cacheText.includes("Loại khác của Tranzito"));
   process.env.TARIFF_XLSX_PATH = path.join(os.tmpdir(), "missing-tariff.xlsx");
   process.env.TARIFF_CACHE_FILE = path.join(os.tmpdir(), "missing-tariff-cache.json");
+});
+
+test("principal-function reasoning mở 8479 và không neo vào tủ làm lạnh", () => {
+  const item = {
+    ...emptyItem(),
+    description: "Tủ lưu trữ kem hàn thông minh, model SM-SE300P, điện áp AC 220V/50Hz, công suất 2,2kW",
+  };
+  const profile = analyzePrincipalFunction(item);
+  assert.equal(profile.domain, "solder-paste-management");
+  assert.ok(profile.headingHypotheses.some((row) => row.heading === "8479"));
+  assert.ok(profile.headingHypotheses.some((row) => row.heading === "8418"));
+  assert.ok(profile.missingFacts.some((row) => row.includes("tạo lạnh")));
+});
+
+test("retrieval principal-function xếp 84798969 trên các mã tủ lạnh chuyên biệt sai bản chất", () => {
+  const item = {
+    ...emptyItem(),
+    description: "Tủ lưu trữ kem hàn thông minh, model SM-SE300P, điện áp AC 220V/50Hz, công suất 2,2kW",
+  };
+  const tariff = {
+    entries: [
+      {
+        hsCode: "84798969",
+        descriptionVi: "- - - - Loại khác",
+        descriptionEn: "- - - - Other",
+        displayDescriptionVi: "- - - - Loại khác (thuộc nhánh 8479.89, loại hoạt động bằng điện)",
+        searchText: "8479.89 other electrically operated machines and mechanical appliances",
+      },
+      {
+        hsCode: "84186910",
+        descriptionVi: "Thiết bị làm lạnh đồ uống",
+        descriptionEn: "Beverage coolers",
+        displayDescriptionVi: "Thiết bị làm lạnh đồ uống",
+        searchText: "8418 beverage coolers thiết bị làm lạnh đồ uống",
+      },
+      {
+        hsCode: "84181091",
+        descriptionVi: "Quầy hàng, tủ bày hàng có thiết bị làm lạnh",
+        descriptionEn: "Display counters show-cases incorporating refrigerating equipment",
+        displayDescriptionVi: "Quầy hàng, tủ bày hàng có thiết bị làm lạnh",
+        searchText: "8418 display counters show cases refrigerating equipment",
+      },
+    ],
+  };
+  const rows = findTariffMatches(item, tariff, 10, { minScore: 0 });
+  assert.equal(rows[0].hsCode, "84798969");
+  assert.equal(rows[0].principalFit, "strong");
+  assert.ok((rows.find((row) => row.hsCode === "84186910")?.score || 0) < rows[0].score);
+  assert.ok((rows.find((row) => row.hsCode === "84181091")?.score || 0) < rows[0].score);
 });
 
 test("vẫn tính tiền VAT khi thuế suất XNK đã có sẵn bằng 0", async () => {
@@ -300,7 +416,7 @@ test("mẫu lạ có tiêu đề Invoice không được coi là mẫu đã bi�
   assert.equal(result.draft.items.length, 0);
 });
 
-test("gợi ý một sản phẩm dùng luồng AI chung, kho sửa tay và thuế cache", async () => {
+test("gợi ý một sản phẩm dùng luồng AI chung và thuế cache", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "customs-product-lookup-"));
   const names = ["AI_PROVIDER", "TARIFF_XLSX_PATH", "TARIFF_CACHE_FILE", "HS_KNOWLEDGE_DIR", "HS_SUGGESTION_CACHE_FILE"];
   const previous = Object.fromEntries(names.map((key) => [key, process.env[key]]));
@@ -310,11 +426,10 @@ test("gợi ý một sản phẩm dùng luồng AI chung, kho sửa tay và thu�
     process.env.TARIFF_CACHE_FILE = path.join(directory, "tariff.json");
     process.env.HS_KNOWLEDGE_DIR = directory;
     process.env.HS_SUGGESTION_CACHE_FILE = path.join(directory, "suggestion-cache.json");
-    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 2, entries: [{
+    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 4, entries: [{
       hsCode: "85044090", descriptionVi: "Bộ biến đổi điện", searchText: "solar inverter bộ biến đổi điện",
       importRate: 0, exportRate: 5, vatRate: 10, vatRateRaw: "8/10", vatRateOptions: [8, 10], source: "BT2026",
     }] }), "utf8");
-    await rememberHs({ ...emptyItem(), description: "Solar inverter", hsCode: "85044090" });
     const events = [];
     let calls = 0;
     const ai = async (files, type, transport, signal, onAttempt, context) => {
@@ -322,8 +437,7 @@ test("gợi ý một sản phẩm dùng luồng AI chung, kho sửa tay và thu�
       assert.equal(files.length, 0);
       assert.equal(context.localDraft.items.length, 1);
       assert.match(context.localDraft.items[0].description, /Solar inverter/);
-      assert.match(context.localDraft.items[0].description, /PV grid-tie 5kW/);
-      assert.ok(context.hsKnowledge.some((entry) => entry.hsCode === "85044090"));
+      assert.match(context.localDraft.items[0].supplementalDescription, /PV grid-tie 5kW/);
       assert.ok(context.tariffCandidates.some((entry) => entry.hsCode === "85044090"));
       await onAttempt({ status: "group-request-sent", group: 1, groups: 1, itemCount: 1 });
       const draft = structuredClone(context.localDraft);
@@ -357,7 +471,7 @@ test("gợi ý một sản phẩm dùng luồng AI chung, kho sửa tay và thu�
   }
 });
 
-test("lọc ứng viên biểu thuế ưu tiên đúng ngành hàng điện và không bỏ trống khi AI phân vân", async () => {
+test("lọc ứng viên biểu thuế đúng ngành hàng điện và không tự điền khi AI phân vân", async () => {
   const tariff = {
     entries: [
       { hsCode: "40011011", descriptionVi: "Mủ cao su cô đặc", descriptionEn: "", searchText: "cao su dây điện cao áp", importRate: 3, vatRate: 10, vatRateRaw: "8/10", vatRateOptions: [8, 10], source: "BT2026" },
@@ -378,7 +492,7 @@ test("lọc ứng viên biểu thuế ưu tiên đúng ngành hàng điện và 
     process.env.TARIFF_CACHE_FILE = path.join(directory, "tariff.json");
     process.env.HS_KNOWLEDGE_DIR = directory;
     process.env.HS_SUGGESTION_CACHE_FILE = path.join(directory, "suggestion-cache.json");
-    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 2, entries: [tariff.entries[1]] }), "utf8");
+    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 4, entries: [tariff.entries[1]] }), "utf8");
     const result = await suggestHsProduct("dây điện cao áp", "import", {
       directory,
       ai: async (files, type, transport, signal, onAttempt, context) => {
@@ -387,12 +501,12 @@ test("lọc ứng viên biểu thuế ưu tiên đúng ngành hàng điện và 
         return draft;
       },
     });
-    assert.equal(result.item.hsCode, "85442011");
+    assert.equal(result.item.hsCode, "");
     assert.ok(result.candidates.some((candidate) => candidate.hsCode === "85442011"));
     assert.ok(result.candidates.every((candidate) => candidate.selected || candidate.reason));
-    assert.equal(result.item.exportTaxRate, 10);
-    assert.equal(result.item.vatTaxRate, 10);
-    assert.match(result.item.hsReason, /app điền mã gần nhất trong biểu thuế cache/);
+    assert.equal(result.item.exportTaxRate, null);
+    assert.equal(result.item.vatTaxRate, null);
+    assert.match(result.warnings.join("\n"), /để trống|chưa đủ căn cứ/i);
   } finally {
     for (const key of names) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
   }
@@ -405,7 +519,7 @@ test("Gemini priority dùng AI lập kế hoạch để mở rộng ứng viên 
   try {
     process.env.TARIFF_XLSX_PATH = path.join(directory, "missing.xlsx");
     process.env.TARIFF_CACHE_FILE = path.join(directory, "tariff.json");
-    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 2, entries: [
+    await fs.writeFile(process.env.TARIFF_CACHE_FILE, JSON.stringify({ version: 4, entries: [
       { hsCode: "40011011", descriptionVi: "Mủ cao su cô đặc", descriptionEn: "rubber latex", searchText: "cao su rubber", importRate: 3, vatRate: 10, vatRateRaw: "8/10", vatRateOptions: [8, 10], source: "BT2026" },
       { hsCode: "85442011", descriptionVi: "Cáp đồng trục và dây dẫn điện cách điện", descriptionEn: "insulated electrical cable", searchText: "insulated electrical cable dây dẫn điện cách điện", importRate: 10, vatRate: 10, vatRateRaw: "8/10", vatRateOptions: [8, 10], source: "BT2026" },
     ] }), "utf8");

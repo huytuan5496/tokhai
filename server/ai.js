@@ -28,6 +28,8 @@ export const draftSchema = z.object({
       z.object({
         code: text,
         description: text,
+        primaryDescription: text.default(""),
+        supplementalDescription: text.default(""),
         model: text,
         hsCode: text,
         hsReason: text,
@@ -90,13 +92,47 @@ export async function extractAI(files, type, transport, signal, onAttempt, conte
       tariffCandidates: context.tariffCandidates,
       localDraft: context.localDraft,
       reasons: context.reasons,
+      singleProductLookup: Boolean(context.singleProductLookup),
+      conversationId: context.conversationId || "",
+      conversationUrl: context.conversationUrl || "",
     });
+  if (aiConfig().provider === "compatible-first") {
+    try {
+      return await extractCompatibleAI(files, type, transport, signal, draftSchema, {
+        onAttempt,
+        hsKnowledge: context.hsKnowledge,
+        tariffCandidates: context.tariffCandidates,
+        localDraft: context.localDraft,
+        reasons: context.reasons,
+        singleProductLookup: Boolean(context.singleProductLookup),
+        conversationId: context.conversationId || "",
+        conversationUrl: context.conversationUrl || "",
+      });
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") throw error;
+      await onAttempt?.({
+        status: "compatible-first-fallback",
+        provider: "gemini",
+        code: String(error.code || error.name || "COMPATIBLE_FAILED"),
+        at: new Date().toISOString(),
+      });
+      return extractGemini(files, type, transport, signal, draftSchema, {
+        onAttempt,
+        hsKnowledge: context.hsKnowledge,
+        localDraft: context.localDraft,
+        tariffCandidates: context.tariffCandidates,
+      });
+    }
+  }
   if (aiConfig().provider === "priority")
     return extractPriorityAI(files, type, transport, signal, draftSchema, {
       onAttempt,
       hsKnowledge: context.hsKnowledge,
       tariffCandidates: context.tariffCandidates,
       localDraft: context.localDraft,
+      singleProductLookup: Boolean(context.singleProductLookup),
+      conversationId: context.conversationId || "",
+      conversationUrl: context.conversationUrl || "",
     });
   if (!process.env.OPENAI_API_KEY)
     throw Object.assign(new Error("Chưa cấu hình OPENAI_API_KEY trong .env."), {

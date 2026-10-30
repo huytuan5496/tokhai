@@ -6,10 +6,11 @@ import pdf from "pdf-parse/lib/pdf-parse.js";
 import Decimal from "decimal.js";
 import { extractLocal, readBook, sheetText } from "./documents.js";
 import { extractAI } from "./ai.js";
+import { extractCompatibleHsProjectDirect } from "./compatible-ai.js";
 import { aiConfig } from "./ai-config.js";
 import { emptyDraft, emptyItem, validateDraft } from "../shared/model.js";
 import { applyHsKnowledge, findHsMatches, hsContextForDraft, loadHsKnowledge } from "./hs-knowledge.js";
-import { applyTariffHsAndTaxes, tariffContextForDraft, loadTariff } from "./hs-tariff.js";
+import { analyzePrincipalFunction, applyTariffHsAndTaxes, tariffContextForDraft, loadTariff } from "./hs-tariff.js";
 
 const traceDir = fileURLToPath(new URL("../data/ai-traces/", import.meta.url));
 const defaultSuggestionCacheFile = fileURLToPath(new URL("../data/hs-suggestion-cache.json", import.meta.url));
@@ -27,12 +28,12 @@ const normalizeCacheText = (value) =>
 async function readSuggestionCache() {
   try {
     const data = JSON.parse(await fs.readFile(suggestionCacheFile(), "utf8"));
-    return data?.version === 1 && data.entries && typeof data.entries === "object"
+    return data?.version === 12 && data.entries && typeof data.entries === "object"
       ? data
-      : { version: 1, entries: {} };
+      : { version: 12, entries: {} };
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    return { version: 1, entries: {} };
+    return { version: 12, entries: {} };
   }
 }
 
@@ -43,7 +44,7 @@ async function writeSuggestionCache(data) {
   await fs.rename(`${target}.tmp`, target);
 }
 
-const suggestionCacheKey = (description, detail, type, tariff) =>
+const suggestionCacheKey = (description, detail, type, tariff, conversationId = "", lookupMode = "hybrid") =>
   crypto
     .createHash("sha256")
     .update(JSON.stringify({
@@ -54,6 +55,9 @@ const suggestionCacheKey = (description, detail, type, tariff) =>
       tariffSize: tariff.entries?.length || 0,
       provider: aiConfig().provider,
       model: aiConfig().model,
+      conversationId: normalizeCacheText(conversationId),
+      lookupMode,
+      rankingVersion: 13,
     }))
     .digest("hex");
 
@@ -120,6 +124,8 @@ async function manifest(files) {
 
 export async function runPipeline(files, type, transport, {
   mode = "auto", signal, ai = extractAI, directory = traceDir, onProgress, seedDraft,
+  conversationId = "",
+  conversationUrl = "",
 } = {}) {
   let local;
   try { local = seedDraft ? structuredClone(seedDraft) : await extractLocal(files, type, transport); }
@@ -238,7 +244,15 @@ export async function runPipeline(files, type, transport, {
               : undefined,
       });
       await persist();
-    }, { hsKnowledge: record.hsKnowledgeContext, tariffCandidates: record.tariffContext, localDraft: local, reasons, singleProductLookup: Boolean(seedDraft) });
+    }, {
+      hsKnowledge: record.hsKnowledgeContext,
+      tariffCandidates: record.tariffContext,
+      localDraft: local,
+      reasons,
+      singleProductLookup: Boolean(seedDraft),
+      conversationId,
+      conversationUrl,
+    });
     if (seedDraft && result.items.length !== local.items.length)
       throw Object.assign(new Error("AI không trả đủ mặt hàng cần gợi ý."), { code: "INCOMPLETE_AI_ITEMS" });
     record.status = "succeeded";
@@ -247,16 +261,43 @@ export async function runPipeline(files, type, transport, {
       ...record.hsKnowledgeContext.map((entry) => entry.hsCode).filter(Boolean),
       ...record.tariffContext.map((entry) => entry.hsCode).filter(Boolean),
     ]);
-    const tariffFallbackByItem = new Map();
+    const tariffFallbackCandidatesByItem = new Map();
     for (const candidate of record.tariffContext) {
       if (!validHs(candidate.hsCode)) continue;
-      const current = tariffFallbackByItem.get(candidate.itemIndex);
-      if (!current || (candidate.score || 0) > (current.score || 0))
-        tariffFallbackByItem.set(candidate.itemIndex, candidate);
+      const list = tariffFallbackCandidatesByItem.get(candidate.itemIndex) || [];
+      list.push(candidate);
+      tariffFallbackCandidatesByItem.set(candidate.itemIndex, list);
     }
+    for (const list of tariffFallbackCandidatesByItem.values())
+      list.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+    const tariffFallbackByItem = new Map(
+      [...tariffFallbackCandidatesByItem.entries()].map(([index, list]) => [index, list[0]]),
+    );
     const useTariffFallback = (item, index, reason) => {
-      const candidate = tariffFallbackByItem.get(index);
-      if (!candidate) return false;
+      const list = tariffFallbackCandidatesByItem.get(index) || [];
+      const candidate = list[0];
+      const runnerUp = list[1];
+      const minScore = Number(process.env.HS_TARIFF_FALLBACK_MIN_SCORE || 0.84);
+      const minGap = Number(process.env.HS_TARIFF_FALLBACK_MIN_GAP || 0.06);
+      const gap = candidate && runnerUp
+        ? Number(candidate.score || 0) - Number(runnerUp.score || 0)
+        : 1;
+      const unresolvedEightDigitFacts = Boolean(
+        candidate?.principalProfile?.missingFacts?.length &&
+        runnerUp &&
+        String(candidate.hsCode || "").slice(0, 6) === String(runnerUp.hsCode || "").slice(0, 6)
+      );
+      if (
+        !candidate ||
+        !Number.isFinite(candidate.score) ||
+        candidate.score < minScore ||
+        candidate.retrievalOnly ||
+        candidate.principalFit === "conflict" ||
+        (runnerUp && gap < minGap) ||
+        unresolvedEightDigitFacts ||
+        (candidate.principalFit !== "strong" && candidate.score < 0.9)
+      )
+        return false;
       item.hsCode = candidate.hsCode;
       item.reviewed = false;
       item.hsReason = [
@@ -288,8 +329,17 @@ export async function runPipeline(files, type, transport, {
           item.hsReason = `AI trả mã ${returnedHs} ngoài kho HS nội bộ và biểu thuế cache đã gửi; chưa có ứng viên biểu thuế đủ gần để tự điền. ${item.hsReason || ""}`.trim();
         }
       }
-      if (!item.hsCode && useTariffFallback(item, index, "AI chưa trả mã HS")) {
-        result.warnings.push(`Dòng ${index + 1}: AI chưa trả HS; đã dùng ứng viên gần nhất trong biểu thuế cache (${item.hsCode}).`);
+      if (!item.hsCode) {
+        if (useTariffFallback(item, index, "AI chưa trả mã HS")) {
+          result.warnings.push(`Dòng ${index + 1}: AI chưa trả HS; chỉ tự điền ứng viên biểu thuế khi điểm tìm kiếm đạt ngưỡng an toàn (${item.hsCode}).`);
+        } else if (tariffFallbackByItem.get(index)) {
+          const weak = tariffFallbackByItem.get(index);
+          result.warnings.push(
+            weak.retrievalOnly
+              ? `Dòng ${index + 1}: ứng viên ${weak.hsCode} được mở rộng nhờ phân tích chức năng chính (điểm retrieval ${Math.round((weak.score || 0) * 100)}%), nhưng dữ liệu gốc còn thiếu điều kiện phân loại; app để trống thay vì tự điền.`
+              : `Dòng ${index + 1}: AI chưa đủ căn cứ chọn HS; ứng viên gần nhất ${weak.hsCode} có điểm retrieval ${Math.round((weak.score || 0) * 100)}%, nên app để trống thay vì tự điền.`,
+          );
+        }
       }
       if (item.hsCode && !item.hsReason)
         item.hsReason =
@@ -315,7 +365,7 @@ export async function runPipeline(files, type, transport, {
         item.hsReason = localItem.hsReason;
       }
     });
-    const tariffAfterAi = await applyTariffHsAndTaxes(result);
+    const tariffAfterAi = await applyTariffHsAndTaxes(result, { fillMissingHs: false });
     result = tariffAfterAi.draft;
     record.tariffAfterAi = {
       matches: tariffAfterAi.matches,
@@ -337,14 +387,14 @@ export async function runPipeline(files, type, transport, {
     record.error = { status: Number(error.status) || null, code: String(error.code || error.name || "unknown").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) };
     if (aiConfig().provider === "gemini") local.warnings.push(
       [502, 503, 504].includes(error.status) && error.code !== "MISSING_API_KEY"
-        ? `Gemini tạm thời không khả dụng (HTTP ${error.status}). Đã thử tối đa 3 lần nhưng chưa thành công; chờ ít phút rồi đọc lại. Lỗi này không khẳng định key sai hoặc hết số dư.`
-        : `Gemini API chưa hoàn tất (${record.error.code}, HTTP ${record.error.status || "không xác định"}). Kiểm tra khóa, model và hạn mức trong Google AI Studio.`,
+        ? `AI free tạm thời không khả dụng (HTTP ${error.status}). Đã thử tối đa 3 lần nhưng chưa thành công; chờ ít phút rồi đọc lại. Lỗi này không khẳng định key sai hoặc hết số dư.`
+        : `AI free chưa hoàn tất (${record.error.code}, HTTP ${record.error.status || "không xác định"}). Kiểm tra khóa, model và hạn mức trong trang quản lý AI free.`,
     );
     else if (["compatible", "priority"].includes(aiConfig().provider))
       local.warnings.push(
         `Endpoint AI local chưa hoàn tất (${record.error.code}, HTTP ${record.error.status || "không xác định"}). Kiểm tra server local, đăng nhập phiên web, auth và model cấu hình.`,
       );
-    if (["credit_balance_exhausted", "insufficient_quota"].includes(error.code)) local.warnings.push("Tài khoản OpenAI API đã hết số dư hoặc hạn mức. Cần bổ sung số dư API để tiếp tục đọc bằng AI.");
+    if (["credit_balance_exhausted", "insufficient_quota"].includes(error.code)) local.warnings.push("Tài khoản AI API đã hết số dư hoặc hạn mức. Cần bổ sung số dư API để tiếp tục đọc bằng AI.");
     local.warnings.push("AI chưa hoàn tất. Giữ kết quả local; không coi đây là tờ khai đã đọc đủ. Kiểm tra cấu hình API, số dư hoặc thử lại.");
     result = local;
   }
@@ -372,7 +422,15 @@ export async function suggestHsProduct(description, type = "import", options = {
   if (detail.length > 4000)
     throw Object.assign(new Error("Mô tả bổ sung tối đa 4.000 ký tự."), { status: 400 });
   const tariff = await loadTariff();
-  const cacheKey = suggestionCacheKey(name, detail, type, tariff);
+  const lookupMode = options.lookupMode === "project-direct" ? "project-direct" : "hybrid";
+  const cacheKey = suggestionCacheKey(
+    name,
+    detail,
+    type,
+    tariff,
+    options.conversationId || "",
+    lookupMode,
+  );
   if (!options.skipCache) {
     const cache = await readSuggestionCache();
     const cached = cache.entries[cacheKey];
@@ -394,15 +452,113 @@ export async function suggestHsProduct(description, type = "import", options = {
   }
   const seedDraft = emptyDraft(type);
   const searchDescription = detail ? `${name}\nMô tả bổ sung: ${detail}` : name;
-  seedDraft.items = [{ ...emptyItem(), description: searchDescription, source: "Tên sản phẩm do người dùng nhập" }];
-  const result = await runPipeline([], type, seedDraft.transport, { ...options, mode: "ai", seedDraft });
-  const item = { ...result.draft.items[0], description: name };
+  seedDraft.items = [{
+    ...emptyItem(),
+    description: name,
+    primaryDescription: name,
+    supplementalDescription: detail,
+    source: "Tên sản phẩm do người dùng nhập",
+  }];
   const knowledgeEntries = await loadHsKnowledge();
   const knowledgeMatches = findHsMatches(
-    { description: searchDescription, model: options.model, code: options.code },
+    {
+      description: name,
+      primaryDescription: name,
+      supplementalDescription: detail,
+      model: options.model,
+      code: options.code,
+    },
     knowledgeEntries,
     5,
+    { reliableOnly: true },
   );
+  const preliminaryPrincipal = analyzePrincipalFunction({
+    description: name,
+    primaryDescription: name,
+    supplementalDescription: detail,
+    model: options.model || "",
+    code: options.code || "",
+  });
+  const preliminaryHistory = knowledgeMatches[0] || null;
+  const historyHeading = preliminaryHistory?.hsCode?.slice(0, 4) || "";
+  const principalSupportsHistory = Boolean(
+    historyHeading &&
+    (preliminaryPrincipal.headingHypotheses || []).some((heading) => {
+      const value = String(heading.heading || "");
+      return historyHeading.startsWith(value) || value.startsWith(historyHeading);
+    }),
+  );
+  const exactHistoryKind = ["exact-code-model", "exact-model", "exact-code"].includes(
+    preliminaryHistory?.matchKind || "",
+  );
+  const strongHistoryFastPath = Boolean(
+    preliminaryHistory &&
+    preliminaryHistory.strongMatch &&
+    Number(preliminaryHistory.score || 0) >= 0.82 &&
+    (exactHistoryKind ||
+      (preliminaryHistory.matchKind === "description-phrase" && principalSupportsHistory)),
+  );
+  let result;
+  let projectDirectMeta = null;
+  if (lookupMode === "project-direct") {
+    const directLookup = options.projectDirectAi || extractCompatibleHsProjectDirect;
+    projectDirectMeta = await directLookup({
+      description: name,
+      detail,
+      type,
+      conversationId: options.conversationId || "",
+      conversationUrl: options.conversationUrl || "",
+      signal: options.signal,
+      onAttempt: options.onProgress,
+    });
+    const returnedHs = String(projectDirectMeta?.hsCode || "");
+    const verifiedEntry = /^\d{8}$/.test(returnedHs) ? tariff.byHs?.get(returnedHs) : null;
+    const directWarnings = [
+      ...(projectDirectMeta?.warnings || []),
+      ...(projectDirectMeta?.missingFacts || []).map((fact) => "Project cần bổ sung: " + fact),
+    ];
+    if (returnedHs && !verifiedEntry) {
+      directWarnings.push(
+        "AI Project trả HS " + returnedHs + " nhưng mã này không tồn tại trong file Biểu thuế XNK local mới nhất; app đã từ chối tự điền.",
+      );
+    }
+    const directItem = {
+      ...seedDraft.items[0],
+      hsCode: verifiedEntry ? returnedHs : "",
+      hsReason: verifiedEntry
+        ? (projectDirectMeta?.hsReason || "AI Project đã đối chiếu tài liệu nội bộ và chọn mã tồn tại trong biểu thuế.")
+        : (projectDirectMeta?.hsReason || "AI Project chưa đủ căn cứ chọn mã HS 8 số."),
+      reviewed: false,
+    };
+    const directCandidates = await tariffContextForDraft(seedDraft, 12, {});
+    result = {
+      draft: {
+        ...seedDraft,
+        mode: "ai",
+        items: [directItem],
+        warnings: directWarnings,
+      },
+      processing: {
+        route: "project-direct",
+        status: "succeeded",
+        trace: "",
+        candidates: directCandidates,
+      },
+    };
+  } else {
+    result = await runPipeline([], type, seedDraft.transport, {
+      ...options,
+      mode: strongHistoryFastPath ? "local" : "ai",
+      seedDraft,
+    });
+  }
+  const item = { ...result.draft.items[0], description: name };
+  let selectionSource =
+    lookupMode === "project-direct"
+      ? (item.hsCode ? "project-direct" : null)
+      : strongHistoryFastPath
+        ? "history"
+        : (item.hsCode ? "ai" : null);
   const formatExampleLine = (entry) => {
     if (!entry) return "";
     const sample = entry.rawSample || entry.description || "";
@@ -416,19 +572,37 @@ export async function suggestHsProduct(description, type = "import", options = {
     return sample ? `\nVí dụ thực tế đã khai: "${sample}"${details ? ` (${details})` : ""}` : "";
   };
   const isTariffFallback = /app điền mã gần nhất trong biểu thuế cache/i.test(item.hsReason || "");
-  if ((!item.hsCode || isTariffFallback) && result.processing.status !== "failed" && knowledgeMatches.length > 0 && (knowledgeMatches[0].score || 0) >= 0.35) {
+  if (isTariffFallback && item.hsCode) selectionSource = "tariff-fallback";
+  if (
+    lookupMode !== "project-direct" &&
+    (!item.hsCode || isTariffFallback) &&
+    result.processing.status !== "failed" &&
+    knowledgeMatches.length > 0 &&
+    knowledgeMatches[0].strongMatch
+  ) {
     const best = knowledgeMatches[0];
     item.hsCode = best.hsCode;
-    item.hsReason = `Gợi ý từ kho HS nội bộ (từng khai cho: ${best.description || best.model || best.code}). Khớp ${Math.round((best.score || 0) * 100)}%. Cần soát lại trước khi khai.`;
+    selectionSource = "history";
+    item.hsReason = `Gợi ý từ lịch sử đã khai vì ${best.matchReason}. Tham chiếu: ${best.description || best.model || best.code}. Cần soát lại trước khi khai.`;
   }
   const entry = tariff.byHs?.get(item.hsCode);
-  const manual = knowledgeMatches.find((record) => record.hsCode === item.hsCode) ||
-    knowledgeEntries.find((record) => record.hsCode === item.hsCode);
+  const manual = knowledgeMatches.find((record) => record.hsCode === item.hsCode) || null;
   if (manual && item.hsReason && !item.hsReason.includes("Ví dụ thực tế đã khai")) {
     const example = formatExampleLine(manual);
     if (example) item.hsReason += example;
   }
   // Gợi ý mã biểu thuế và thuế thực tế theo file tri thức trước, sau đó mới đến biểu thuế 19k
+  if (entry) {
+    item.tariffScheduleCode =
+      type === "export"
+        ? (entry.exportTariffCode || "")
+        : (entry.importTariffCode || "");
+    item.tariffScheduleName =
+      type === "export"
+        ? (entry.exportTariffName || "XK")
+        : (entry.importTariffName || "NK ưu đãi");
+    item.tariffSchedules = entry.tariffSchedules || [];
+  }
   if (manual?.tradeTaxCode) {
     item.tradeTaxCode = manual.tradeTaxCode;
   }
@@ -439,6 +613,12 @@ export async function suggestHsProduct(description, type = "import", options = {
     ? manual.vatRate
     : (entry?.vatRate ?? null);
   const warnings = result.draft.warnings.filter((message) => !message.includes("thiếu tỷ giá khai báo"));
+  if (item.hsCode && entry && !(entry.tariffSchedules || []).length) {
+    warnings.push(
+      "Đã tìm thấy HS " + item.hsCode +
+      " trong file Biểu thuế XNK nhưng chưa đọc được các biểu thuế áp dụng từ dòng này.",
+    );
+  }
   const candidateRows = [];
   const seenCandidates = new Set();
   const addCandidate = (candidate, extra = {}) => {
@@ -446,7 +626,15 @@ export async function suggestHsProduct(description, type = "import", options = {
     seenCandidates.add(candidate.hsCode);
     const candidateEntry = tariff.byHs?.get(candidate.hsCode);
     const isKnowledge = candidate.source === "Kho HS nội bộ" || extra.source === "Kho HS nội bộ";
-    const tradeTaxCode = isKnowledge ? (candidate.tradeTaxCode || extra.tradeTaxCode || "") : "";
+    const tariffScheduleCode =
+      type === "export"
+        ? (candidateEntry?.exportTariffCode || "")
+        : (candidateEntry?.importTariffCode || "");
+    const tariffScheduleName =
+      type === "export"
+        ? (candidateEntry?.exportTariffName || "XK")
+        : (candidateEntry?.importTariffName || "NK ưu đãi");
+    const tariffSchedules = candidateEntry?.tariffSchedules || [];
     const hasKnowledgeTax = isKnowledge && candidate.taxRate !== undefined && candidate.taxRate !== null;
     const rate = hasKnowledgeTax
       ? candidate.taxRate
@@ -468,14 +656,24 @@ export async function suggestHsProduct(description, type = "import", options = {
         : (candidateEntry?.displayDescriptionVi || candidate.displayDescriptionVi || candidateEntry?.descriptionVi || candidate.descriptionVi || ""),
       displayDescriptionEn: candidateEntry?.displayDescriptionEn || candidate.displayDescriptionEn || candidateEntry?.descriptionEn || candidate.descriptionEn || "",
       unit: candidateEntry?.unit || candidate.unit || "",
-      tradeTaxCode,
+      tradeTaxCode: candidate.tradeTaxCode || extra.tradeTaxCode || "",
+      tariffScheduleCode,
+      tariffScheduleName,
+      tariffSchedules,
+      tariffScheduleSource: candidateEntry ? "tariff-file" : "",
       taxRate: rate,
       vatRate,
       vatRateRaw: candidate.vatRateRaw || candidateEntry?.vatRateRaw || "",
       vatRateOptions: candidateEntry?.vatRateOptions || candidate.vatRateOptions || [],
       score: candidate.score ?? null,
+      prePrincipalScore: candidate.prePrincipalScore ?? null,
+      principalFit: candidate.principalFit || "",
+      principalAdjustment: candidate.principalAdjustment ?? null,
+      principalReasons: candidate.principalReasons || [],
+      principalProfile: candidate.principalProfile || null,
+      retrievalOnly: Boolean(candidate.retrievalOnly),
       source: candidate.source || candidateEntry?.source || "",
-      taxSource: isKnowledge && (tradeTaxCode || hasKnowledgeTax || hasKnowledgeVat) ? "Kho HS nội bộ" : (candidateEntry ? "Biểu thuế 19k" : ""),
+      taxSource: isKnowledge && (hasKnowledgeTax || hasKnowledgeVat) ? "Kho HS nội bộ" : (candidateEntry ? "Biểu thuế 19k" : ""),
       selected: candidate.hsCode === item.hsCode,
       reason: candidate.hsCode === item.hsCode ? item.hsReason : candidate.matchReason || "",
       explanatoryNote:
@@ -489,7 +687,7 @@ export async function suggestHsProduct(description, type = "import", options = {
   for (const km of knowledgeMatches) {
     const kmTariff = tariff.byHs?.get(km.hsCode);
     const exampleLine = formatExampleLine(km);
-    const baseReason = `Khớp ${Math.round((km.score || 0) * 100)}% với hàng từng khai trong kho HS nội bộ: ${km.description || km.model || km.code}`;
+    const baseReason = `${km.matchReason || "Lịch sử tương tự"}; điểm xếp hạng ${Math.round((km.score || 0) * 100)}%. Hàng từng khai: ${km.description || km.model || km.code}`;
     const candidateReason = (km.hsCode === item.hsCode ? item.hsReason : baseReason) +
       (exampleLine && !(km.hsCode === item.hsCode ? item.hsReason : baseReason).includes("Ví dụ thực tế đã khai") ? exampleLine : "");
     addCandidate({
@@ -508,6 +706,8 @@ export async function suggestHsProduct(description, type = "import", options = {
       vatRateOptions: kmTariff?.vatRateOptions || [],
       source: "Kho HS nội bộ",
       score: km.score ?? null,
+      strongMatch: Boolean(km.strongMatch),
+      matchKind: km.matchKind || "",
       matchReason: baseReason + exampleLine,
     }, {
       source: "Kho HS nội bộ",
@@ -529,6 +729,36 @@ export async function suggestHsProduct(description, type = "import", options = {
   }, { source: "Kho HS nội bộ", selected: true, reason: item.hsReason, tradeTaxCode: manual.tradeTaxCode || "" });
   for (const candidate of result.processing.candidates || [])
     if (candidate.itemIndex === 0) addCandidate(candidate);
+  // Khi ChatGPT bác bỏ retrieval local nhưng chưa chốt được 8 số, dùng chính heading/
+  // mã mà ChatGPT nêu để mở rộng bảng tham khảo từ biểu thuế local. Đây chỉ là bước
+  // hiển thị ứng viên để người dùng so sánh; không tự chọn hoặc tự điền mã.
+  const aiReasonText = String(item.hsReason || "");
+  const aiExactCodes = new Set(aiReasonText.match(/\b\d{8}\b/g) || []);
+  const aiSixDigitPrefixes = new Set();
+  for (const match of aiReasonText.matchAll(/\b(\d{4})[.\s](\d{2})\b/g))
+    aiSixDigitPrefixes.add(match[1] + match[2]);
+  const aiHeadingPrefixes = new Set();
+  for (const match of aiReasonText.matchAll(/\b(?:nhóm|group|heading)\s+(\d{4})\b/gi))
+    aiHeadingPrefixes.add(match[1]);
+  const aiExpandedEntries = (tariff.entries || []).filter((candidate) =>
+    aiExactCodes.has(candidate.hsCode) ||
+    [...aiSixDigitPrefixes].some((prefix) => candidate.hsCode?.startsWith(prefix)) ||
+    [...aiHeadingPrefixes].some((prefix) => candidate.hsCode?.startsWith(prefix)),
+  ).slice(0, 12);
+  for (const candidate of aiExpandedEntries) {
+    const matchedPrefix = [...aiSixDigitPrefixes, ...aiHeadingPrefixes]
+      .find((prefix) => candidate.hsCode?.startsWith(prefix));
+    const expansion = {
+      source: "ChatGPT Project",
+      projectSuggested: true,
+      reason: aiExactCodes.has(candidate.hsCode)
+        ? `ChatGPT đã nêu trực tiếp mã ${candidate.hsCode}; app đối chiếu và tìm thấy mã trong biểu thuế local.`
+        : `ChatGPT xác định hướng phân loại ${matchedPrefix || candidate.hsCode.slice(0, 4)}; app mở rộng các mã cùng nhóm từ biểu thuế local để so sánh, chưa tự chọn mã.`,
+    };
+    const existing = candidateRows.find((row) => row.hsCode === candidate.hsCode);
+    if (existing) Object.assign(existing, expansion);
+    else addCandidate(candidate, expansion);
+  }
   if (entry) addCandidate(entry, { selected: true, reason: item.hsReason });
   if (item.hsCode && !entry && !manual) {
     item.hsCode = "";
@@ -536,16 +766,121 @@ export async function suggestHsProduct(description, type = "import", options = {
     item.vatTaxRate = null;
     warnings.push("Chưa xác nhận được mã AI trả về trong kho HS sửa tay hoặc biểu thuế cache. Hãy bổ sung vật liệu và công dụng rồi thử lại.");
   }
-  const sourceRank = (c) => (c.source === "Kho HS nội bộ" ? 1 : 0);
+
+  // Luôn cho người dùng xem một vài mã rất gần về cấu trúc biểu thuế.
+  // Ưu tiên cùng phân nhóm 6 số để tham khảo điều kiện tách ở cấp 8 số,
+  // thay vì hiển thị hàng loạt kết quả lexical không liên quan.
+  if (/^\d{8}$/.test(item.hsCode || "")) {
+    const siblingPrefix = item.hsCode.slice(0, 6);
+    const siblings = (tariff.entries || [])
+      .filter((candidate) =>
+        candidate.hsCode !== item.hsCode &&
+        candidate.hsCode?.startsWith(siblingPrefix),
+      )
+      .slice(0, 4);
+    for (const sibling of siblings) {
+      addCandidate(sibling, {
+        referenceAlternative: true,
+        referenceKind: "same-6-digit",
+        score: null,
+        principalFit: "",
+        reason: `Mã tham khảo cùng phân nhóm 6 số ${siblingPrefix}; dùng để đối chiếu điều kiện phân nhóm 8 số trước khi khai.`,
+      });
+    }
+  }
+
+  const sourceRank = (c) => c.projectSuggested ? 2 : (c.source === "Kho HS nội bộ" ? 1 : 0);
   candidateRows.sort((a, b) =>
     Number(b.selected) - Number(a.selected) ||
     sourceRank(b) - sourceRank(a) ||
     (b.score ?? -1) - (a.score ?? -1) ||
     a.hsCode.localeCompare(b.hsCode)
   );
+  const principalAnalysis = analyzePrincipalFunction({
+    description: name,
+    primaryDescription: name,
+    supplementalDescription: detail,
+    model: options.model || "",
+    code: options.code || "",
+  });
+  const displayMinScore = Number(process.env.HS_CANDIDATE_DISPLAY_MIN_SCORE || 0.35);
+  const displayTarget = Math.max(
+    5,
+    Math.min(15, Number(process.env.HS_CANDIDATE_DISPLAY_TARGET || 10) || 10),
+  );
+  const strongHistoryAnchor = knowledgeMatches.find(
+    (match) => match.strongMatch && Number(match.score || 0) >= 0.8,
+  );
+  const anchorHeading = strongHistoryAnchor?.hsCode?.slice(0, 4) || "";
+  const selectedHeading = String(item.hsCode || "").slice(0, 4);
+  const principalHeadings = new Set(
+    (principalAnalysis?.headingHypotheses || [])
+      .map((heading) => String(heading.heading || "").slice(0, 4))
+      .filter((heading) => /^\d{4}$/.test(heading)),
+  );
+
+  const primaryVisible = candidateRows.filter((candidate) => {
+    if (candidate.selected || candidate.projectSuggested || candidate.source === "Kho HS nội bộ" || candidate.referenceAlternative) return true;
+    if (!Number.isFinite(candidate.score) || candidate.score < displayMinScore) return false;
+    if (strongHistoryAnchor) {
+      return (
+        String(candidate.hsCode || "").startsWith(anchorHeading) ||
+        ["strong", "supporting"].includes(candidate.principalFit)
+      );
+    }
+    if (principalAnalysis?.domain) {
+      return ["strong", "supporting"].includes(candidate.principalFit) || candidate.score >= 0.6;
+    }
+    return true;
+  });
+
+  // Không để threshold làm bảng chỉ còn 1-2 dòng. Mục tiêu là khoảng 10 mã
+  // để người dùng so sánh, nhưng ưu tiên các mã cùng heading/principal heading
+  // trước khi lấy các candidate retrieval yếu hơn.
+  const visibleCandidates = [];
+  const visibleHs = new Set();
+  const addVisible = (candidate, extra = {}) => {
+    if (!candidate || visibleHs.has(candidate.hsCode) || visibleCandidates.length >= displayTarget) return;
+    visibleHs.add(candidate.hsCode);
+    visibleCandidates.push({ ...candidate, ...extra });
+  };
+  primaryVisible.forEach((candidate) => addVisible(candidate));
+
+  if (visibleCandidates.length < displayTarget) {
+    candidateRows
+      .filter((candidate) => {
+        const heading = String(candidate.hsCode || "").slice(0, 4);
+        return (
+          (selectedHeading && heading === selectedHeading) ||
+          (anchorHeading && heading === anchorHeading) ||
+          principalHeadings.has(heading)
+        );
+      })
+      .forEach((candidate) =>
+        addVisible(candidate, {
+          expandedReference: !primaryVisible.some((row) => row.hsCode === candidate.hsCode),
+        }),
+      );
+  }
+
+  if (visibleCandidates.length < displayTarget) {
+    candidateRows.forEach((candidate) =>
+      addVisible(candidate, {
+        expandedReference: !primaryVisible.some((row) => row.hsCode === candidate.hsCode),
+      }),
+    );
+  }
   const response = {
-    description: name, detail, type, item,
-    candidates: candidateRows.slice(0, 30),
+    description: name, detail, type, item, selectionSource, principalAnalysis,
+    candidates: visibleCandidates,
+    candidateStats: {
+      totalRetrieved: candidateRows.length,
+      displayed: visibleCandidates.length,
+      displayTarget,
+      displayMinScore,
+      historyAnchorHs: strongHistoryAnchor?.hsCode || "",
+      historyAnchorScore: strongHistoryAnchor?.score ?? null,
+    },
     tariff: entry ? {
       hsCode: entry.hsCode, descriptionVi: entry.descriptionVi, descriptionEn: entry.descriptionEn,
       displayDescriptionVi: entry.displayDescriptionVi, displayDescriptionEn: entry.displayDescriptionEn,
@@ -554,9 +889,18 @@ export async function suggestHsProduct(description, type = "import", options = {
       explanatoryNote: entry.explanatoryNote || null,
     } : null,
     warnings: [...new Set(warnings)],
-    processing: { route: result.processing.route, status: result.processing.status, trace: result.processing.trace },
+    processing: {
+      route: result.processing.route,
+      status: result.processing.status || (result.processing.route === "local" ? "succeeded" : undefined),
+      trace: result.processing.trace,
+      fastPath: lookupMode === "hybrid" && strongHistoryFastPath ? "strong-history" : "",
+      lookupMode,
+      conversationId: options.conversationId || "",
+      projectMissingFacts: projectDirectMeta?.missingFacts || [],
+      projectSources: projectDirectMeta?.sources || [],
+    },
   };
-  if (response.candidates.length && result.processing.status === "succeeded") {
+  if (!options.skipCache && response.candidates.length && response.processing.status === "succeeded") {
     const cache = await readSuggestionCache();
     cache.entries[cacheKey] = {
       createdAt: new Date().toISOString(),

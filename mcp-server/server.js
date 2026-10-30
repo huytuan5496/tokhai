@@ -15,7 +15,6 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(process.env.MCP_ROOT || path.join(here, ".."));
 const NAME = process.env.MCP_NAME || "mcp-local";
-const TOKEN = process.env.MCP_TOKEN || "";
 const PORT = Number(process.env.MCP_PORT || 8848);
 const TIMEOUT = 120000;
 const MAX = 400000;
@@ -148,10 +147,6 @@ function build() {
 }
 
 if (process.argv.includes("--http")) {
-  if (!TOKEN) {
-    console.error("Thiếu MCP_TOKEN. Chế độ HTTP mở ra internet qua tunnel nên bắt buộc có token.");
-    process.exit(1);
-  }
   const sessions = new Map();
   http
     .createServer(async (req, res) => {
@@ -160,11 +155,28 @@ if (process.argv.includes("--http")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end('{"ok":true}');
       }
-      const bearer = String(req.headers.authorization || "").replace(/^Bearer /, "");
-      if (url.pathname !== "/mcp" || (bearer !== TOKEN && url.searchParams.get("token") !== TOKEN)) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end('{"error":"Sai hoặc thiếu token."}');
+      if (url.pathname !== "/mcp") {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        return res.end('{"error":"Không tìm thấy."}');
       }
+
+      // Khi người dùng mở trực tiếp qua trình duyệt web thông thường
+      if (req.method === "GET" && String(req.headers.accept || "").includes("text/html")) {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(
+          JSON.stringify(
+            {
+              status: "online",
+              name: NAME,
+              mode: "mcp-server",
+              message: "MCP Server đang hoạt động tốt và sẵn sàng nhận kết nối từ ChatGPT!",
+            },
+            null,
+            2,
+          ),
+        );
+      }
+
       let transport = sessions.get(req.headers["mcp-session-id"]);
       if (!transport) {
         transport = new StreamableHTTPServerTransport({

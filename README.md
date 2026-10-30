@@ -61,6 +61,10 @@ Phạm vi tính trị giá hiện tại: xuất CIF trừ cước/bảo hiểm, 
 
 Đọc local nhận diện bố cục Invoice/PL của bộ mẫu và booking OOCL. Với bố cục khác dùng AI và soát lại. Một hồ sơ hiện hỗ trợ một hóa đơn, tối đa 12 tệp đầu vào, 12 MB/tệp. Tổng bộ nhớ tệp của một lần chạy tối đa 80 MB. Tệp tải lên chỉ giữ trong bộ nhớ; bản nháp được lưu trên máy trong `data/` khi bấm lưu, ghi file tạm rồi đổi tên. Lưu thêm tạo phiên bản mới. Khởi động lại cần nạp lại chứng từ để xem nguồn/đối chiếu. Không có MongoDB.
 
+## Chạy song song nhiều tab
+
+Tra HS cho phép tối đa 4 request chạy song song mặc định (cấu hình bằng HS_MAX_CONCURRENT). Hỏi đáp tài liệu chỉ cho một request tại một thời điểm vì dùng chung một ChatGPT conversation. Đọc chứng từ cũng giữ khóa riêng một lượt để tránh trộn trạng thái hồ sơ.
+
 ## Kiểm tra
 
 Lượt OpenAI trước đây trả `credit_balance_exhausted` (HTTP 429). Cấu hình đã chuyển sang Gemini. `node scripts/verify-gemini.mjs` là kiểm tra API thật bằng hóa đơn giả lập không có dữ liệu doanh nghiệp, có thể tính phí; không chạy tự động trong `npm test`. Kiểm thử thành công trên dữ liệu giả lập không chứng minh tờ khai từ bộ thật đã chính xác.

@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { setTimeout as sleep } from "node:timers/promises";
 import { geminiKeys } from "./ai-config.js";
 import { extractCompatibleAI } from "./compatible-ai.js";
-import { tariffContextForDraft } from "./hs-tariff.js";
+import { analyzePrincipalFunction, tariffContextForDraft } from "./hs-tariff.js";
 
 const hsPatchSchema = z.object({
   items: z.array(z.object({
@@ -19,13 +18,17 @@ const retrievalPlanSchema = z.object({
     keywords: z.array(z.string()).default([]),
     synonyms: z.array(z.string()).default([]),
     chapterHints: z.array(z.string()).default([]),
+    principalFunctions: z.array(z.string()).default([]),
+    competingHeadings: z.array(z.string()).default([]),
+    missingFacts: z.array(z.string()).default([]),
   })),
 });
 
 const compact = (item, index) => ({
   index,
   code: item.code || "",
-  description: item.description || "",
+  description: item.primaryDescription || item.description || "",
+  supplementalDescription: item.supplementalDescription || "",
   model: item.model || "",
   origin: item.origin || "",
 });
@@ -96,12 +99,22 @@ async function planTariffRetrieval(missing, base, type, transport, signal, optio
     at: new Date().toISOString(),
   });
   const body = {
-    systemInstruction: { parts: [{ text: "Bạn là bộ lập kế hoạch tìm mã HS Việt Nam trong file biểu thuế đã cache. Chỉ trả JSON thuần. Không kết luận mã HS ở bước này. Với mỗi dòng hàng, hãy tạo nhiều truy vấn tìm kiếm tiếng Việt và tiếng Anh, từ khóa cốt lõi, từ đồng nghĩa, vật liệu, công dụng, cấu tạo, ngành sử dụng, và gợi ý chương/nhóm HS nếu suy ra được. Tên hàng có thể viết tắt, sai ngôn ngữ hoặc thiếu chi tiết, nên hãy mở rộng truy vấn theo ý nghĩa hàng hóa." }] },
+    systemInstruction: { parts: [{ text: "Bạn là bộ lập kế hoạch retrieval mã HS Việt Nam trong file biểu thuế đã cache. Chỉ trả JSON thuần và KHÔNG kết luận mã HS ở bước này. Trước khi tạo truy vấn, hãy phân tích chức năng chính có thể có của hàng, tách hình dạng/tên thương mại khỏi chức năng thực tế, và nêu các nhóm HS cạnh tranh nếu hàng đa chức năng hoặc thông tin còn thiếu. Không được neo vào từ như 'tủ', 'cabinet', 'storage' nếu hàng có thể là máy công nghiệp chuyên dụng. Với mỗi dòng, tạo truy vấn tiếng Việt/Anh, từ khóa, từ đồng nghĩa, principalFunctions, competingHeadings và missingFacts. Nếu thấy nhiều hướng hợp lý, phải giữ ít nhất 2 hướng cạnh tranh để retrieval mở rộng thay vì chọn sớm một hướng." }] },
     contents: [{ role: "user", parts: [{ text: [
       `Hồ sơ ${type}; vận tải ${transport}.`,
-      "Trả dạng {\"items\":[{\"index\":0,\"queries\":[],\"keywords\":[],\"synonyms\":[],\"chapterHints\":[]}]}.",
+      "Trả dạng {\"items\":[{\"index\":0,\"queries\":[],\"keywords\":[],\"synonyms\":[],\"chapterHints\":[],\"principalFunctions\":[],\"competingHeadings\":[],\"missingFacts\":[]}]}.",
       "Không bỏ dòng nào. index là số 0-based.",
+      "description là tên hàng chính; supplementalDescription chỉ là thuộc tính bổ sung. Không để thuộc tính phụ như màu sắc, bánh xe, khung, tay cầm làm thay đổi bản chất hàng nếu không có điều kiện phân nhóm tương ứng.",
       "Dòng hàng cần lập kế hoạch tìm kiếm:\n" + JSON.stringify(missing, null, 2),
+      "Phân tích chức năng sơ bộ từ dữ liệu người dùng (đây là bằng chứng deterministic; planner không được tự thêm chức năng chưa có vào đây):\n" +
+        JSON.stringify(
+          missing.map((row) => ({
+            index: row.index,
+            principal: analyzePrincipalFunction(base.items[row.index]),
+          })),
+          null,
+          2,
+        ),
       "Ứng viên sơ bộ hiện có chỉ để tham khảo, có thể sai hoặc thiếu:\n" + JSON.stringify((options.tariffCandidates || []).slice(0, 80), null, 2),
       "Kho HS nội bộ liên quan nếu có:\n" + JSON.stringify((options.hsKnowledge || []).slice(0, 40), null, 2),
     ].join("\n\n") }] }],
@@ -160,67 +173,120 @@ function geminiError(response, data) {
   });
 }
 
+const boundedMs = (value, fallback, min, max) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+};
+
 async function requestGeminiPriority(body, signal, options, keys) {
+  // HS cần phản hồi nhanh: mỗi key có deadline riêng và key lỗi bị bỏ qua
+  // cho các request Gemini còn lại trong cùng một lượt xử lý.
+  const keyTimeoutMs = boundedMs(
+    process.env.AI_PRIORITY_GEMINI_KEY_TIMEOUT_MS,
+    18000,
+    5000,
+    60000,
+  );
+  const totalTimeoutMs = boundedMs(
+    process.env.AI_PRIORITY_GEMINI_TOTAL_TIMEOUT_MS,
+    55000,
+    keyTimeoutMs,
+    120000,
+  );
   const combined = signal
-    ? AbortSignal.any([signal, AbortSignal.timeout(150000)])
-    : AbortSignal.timeout(150000);
-  let lastError;
+    ? AbortSignal.any([signal, AbortSignal.timeout(totalTimeoutMs)])
+    : AbortSignal.timeout(totalTimeoutMs);
+  const badKeys = options.geminiBadKeys instanceof Set
+    ? options.geminiBadKeys
+    : new Set();
   const fetcher = options.fetcher || fetch;
+  let lastError;
+
   for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+    if (badKeys.has(keyIndex)) continue;
     const key = keys[keyIndex];
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      combined.throwIfAborted();
+    combined.throwIfAborted();
+
+    await options.onAttempt?.({
+      attempt: 1,
+      keyIndex: keyIndex + 1,
+      keyCount: keys.length,
+      status: "priority-gemini-request-sent",
+      provider: "gemini",
+      keyTimeoutMs,
+      at: new Date().toISOString(),
+    });
+
+    try {
+      const requestSignal = AbortSignal.any([
+        combined,
+        AbortSignal.timeout(keyTimeoutMs),
+      ]);
+      const response = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || "gemini-3.6-flash"}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify(body),
+        signal: requestSignal,
+      });
+      let data;
+      try { data = await response.json(); }
+      catch {
+        throw Object.assign(new Error("Gemini trả phản hồi không đọc được."), {
+          status: response.status,
+          code: "INVALID_RESPONSE",
+        });
+      }
+      if (!response.ok) throw geminiError(response, data);
+      return data;
+    } catch (rawError) {
+      if (signal?.aborted) throw rawError;
+
+      const timedOut =
+        rawError?.name === "TimeoutError" ||
+        rawError?.code === 23;
+      const error = timedOut
+        ? Object.assign(new Error("Gemini key phản hồi quá thời gian."), {
+            status: 504,
+            code: "GEMINI_KEY_TIMEOUT",
+          })
+        : rawError;
+      lastError = error;
+
+      const rotateKey =
+        timedOut ||
+        [401, 403, 429, 502, 503, 504].includes(Number(error.status));
+      if (rotateKey) badKeys.add(keyIndex);
+
+      const canTryNextKey =
+        rotateKey &&
+        keys.some((_, index) => index > keyIndex && !badKeys.has(index)) &&
+        !combined.aborted;
+
       await options.onAttempt?.({
-        attempt,
+        attempt: 1,
         keyIndex: keyIndex + 1,
         keyCount: keys.length,
-        status: "priority-gemini-request-sent",
+        status: "priority-gemini-attempt-failed",
         provider: "gemini",
+        httpStatus: Number(error.status) || null,
+        code: String(error.code || error.name || "GEMINI_PRIORITY_ERROR"),
+        retry: canTryNextKey,
+        nextKey: canTryNextKey,
+        skippedForRun: rotateKey,
         at: new Date().toISOString(),
       });
-      try {
-        const response = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || "gemini-3.6-flash"}:generateContent`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify(body),
-          signal: combined,
-        });
-        let data;
-        try { data = await response.json(); }
-        catch {
-          throw Object.assign(new Error("Gemini trả phản hồi không đọc được."), {
-            status: response.status,
-            code: "INVALID_RESPONSE",
-          });
-        }
-        if (!response.ok) throw geminiError(response, data);
-        return data;
-      } catch (error) {
-        lastError = error;
-        const retryCurrentKey = [502, 503, 504].includes(error.status) && attempt < 3 && !combined.aborted;
-        const canTryNextKey = [401, 403, 429, 502, 503, 504].includes(error.status) && keyIndex < keys.length - 1 && !combined.aborted;
-        await options.onAttempt?.({
-          attempt,
-          keyIndex: keyIndex + 1,
-          keyCount: keys.length,
-          status: "priority-gemini-attempt-failed",
-          provider: "gemini",
-          httpStatus: Number(error.status) || null,
-          code: String(error.code || error.name || "GEMINI_PRIORITY_ERROR"),
-          retry: retryCurrentKey || canTryNextKey,
-          nextKey: !retryCurrentKey && canTryNextKey,
-          at: new Date().toISOString(),
-        });
-        if (retryCurrentKey) {
-          await sleep(Math.max(2000 * 2 ** (attempt - 1), error.retryAfterMs || 0), undefined, { signal: combined });
-          continue;
-        }
-        if (canTryNextKey) break;
-        throw error;
-      }
+
+      // Không sleep theo Retry-After trong luồng HS. 429/5xx/timeout chuyển
+      // ngay sang key kế tiếp; nếu hết key thì fallback GPT/local.
+      if (canTryNextKey) continue;
+      throw error;
     }
   }
-  throw lastError || Object.assign(new Error("Gemini chưa trả kết quả."), { code: "GEMINI_PRIORITY_ERROR" });
+
+  throw lastError || Object.assign(
+    new Error("Không còn Gemini key khả dụng trong lượt này."),
+    { status: 503, code: "NO_GEMINI_KEY_AVAILABLE" },
+  );
 }
 
 export async function extractPriorityAI(files, type, transport, signal, schema, options = {}) {
@@ -228,24 +294,53 @@ export async function extractPriorityAI(files, type, transport, signal, schema, 
   const missing = base.items.map(compact).filter((item) => !/^\d{8}$/.test(base.items[item.index].hsCode || ""));
   if (!missing.length) return base;
   const keys = options.keys || geminiKeys();
+  const geminiRequestOptions = {
+    ...options,
+    // Key lỗi ở bước lập kế hoạch sẽ không bị thử lại ở bước chọn HS.
+    geminiBadKeys: new Set(),
+  };
   let geminiError;
   let currentDraft = base;
   if (keys.length) {
     try {
       await options.onAttempt?.({ status: "priority-gemini-started", provider: "gemini", at: new Date().toISOString() });
       let plannedTariffCandidates = options.tariffCandidates || [];
-      try {
-        plannedTariffCandidates =
-          (await planTariffRetrieval(missing, base, type, transport, signal, { ...options, tariffCandidates: plannedTariffCandidates }, keys)) ||
-          plannedTariffCandidates;
-      } catch (error) {
+      const strongKnowledgeSeed = (options.hsKnowledge || []).some(
+        (entry) => entry.strongMatch && Number(entry.score || 0) >= 0.8,
+      );
+      const strongTariffSeed = plannedTariffCandidates.some(
+        (entry) =>
+          entry.principalFit === "strong" &&
+          !entry.retrievalOnly &&
+          Number(entry.score || 0) >= 0.65,
+      );
+      const skipRetrievalPlanner =
+        options.singleProductLookup &&
+        (strongKnowledgeSeed || strongTariffSeed);
+
+      if (skipRetrievalPlanner) {
         await options.onAttempt?.({
           attempt: 1,
-          status: "search-plan-fallback",
+          status: "search-plan-skipped-strong-seed",
           provider: "gemini",
-          code: String(error.code || error.name || "RETRIEVAL_PLAN_FAILED"),
+          reason: strongKnowledgeSeed ? "strong-history" : "strong-tariff",
+          candidateCount: plannedTariffCandidates.length,
           at: new Date().toISOString(),
         });
+      } else {
+        try {
+          plannedTariffCandidates =
+            (await planTariffRetrieval(missing, base, type, transport, signal, { ...geminiRequestOptions, tariffCandidates: plannedTariffCandidates }, keys)) ||
+            plannedTariffCandidates;
+        } catch (error) {
+          await options.onAttempt?.({
+            attempt: 1,
+            status: "search-plan-fallback",
+            provider: "gemini",
+            code: String(error.code || error.name || "RETRIEVAL_PLAN_FAILED"),
+            at: new Date().toISOString(),
+          });
+        }
       }
       const batchSize = Math.max(1, Number(process.env.AI_PRIORITY_BATCH_SIZE || process.env.AI_COMPAT_BATCH_SIZE || 20));
       const batches = [];
@@ -267,13 +362,22 @@ export async function extractPriorityAI(files, type, transport, signal, schema, 
           at: new Date().toISOString(),
         });
         const body = {
-          systemInstruction: { parts: [{ text: "Bạn hỗ trợ chọn mã HS Việt Nam từ nguồn đã cho. Chỉ trả JSON thuần. Tuyệt đối không tự tra web, không tự nghĩ mã ngoài danh sách. Ưu tiên cao nhất là kho HS nội bộ do người dùng từng sửa; ưu tiên thứ hai là ứng viên từ biểu thuế xlsx đã cache. Hãy so sánh ý nghĩa hàng hóa, không lấy điểm code làm kết luận. hsCode trả về bắt buộc phải nằm trong danh sách mã được phép của prompt; nếu không đủ ứng viên thì để hsCode rỗng và ghi rõ cần mở rộng tìm trong file biểu thuế." }] },
+          systemInstruction: { parts: [{ text: "Bạn hỗ trợ chọn mã HS Việt Nam từ nguồn đã cho. Chỉ trả JSON thuần. Tuyệt đối không tự tra web, không tự nghĩ mã ngoài danh sách. Kho HS nội bộ chỉ được xem là ưu tiên khi thật sự cùng mặt hàng/model/công dụng; không chọn chỉ vì vài từ chung, mã nội bộ ngắn, điện áp hoặc con số giống nhau. Ứng viên biểu thuế là danh sách tìm kiếm, không phải kết luận. Hãy so sánh bản chất hàng hóa, chức năng chính, cấu tạo/vật liệu và điều kiện phân nhóm. Nếu không có ứng viên nào đủ phù hợp thì để hsCode rỗng và nêu rõ thông tin còn thiếu; tuyệt đối không chọn mã gần nhất chỉ để có kết quả. hsCode trả về bắt buộc phải nằm trong danh sách mã được phép của prompt." }] },
           contents: [{ role: "user", parts: [{ text: [
             `Hồ sơ ${type}; vận tải ${transport}. Nhóm ${batchIndex + 1}/${batches.length}.`,
             "Trả dạng {\"items\":[{\"index\":0,\"hsCode\":\"85412900\",\"hsReason\":\"...\"}],\"warnings\":[]}.",
             "Danh sách mã HS được phép trả về cho nhóm này:\n" + allowedHsText(options.hsKnowledge || [], tariffCandidates),
             "Kho HS nội bộ do người dùng sửa tay (ưu tiên 1):\n" + JSON.stringify((options.hsKnowledge || []).slice(0, 40), null, 2),
-            "Ứng viên biểu thuế đã cache JSON cho nhóm này (ưu tiên 2):\n" + JSON.stringify(tariffCandidates, null, 2),
+            "Ứng viên biểu thuế đã cache JSON cho nhóm này. score chỉ là điểm xếp hạng retrieval, không phải xác suất đúng. retrievalOnly=true nghĩa là ứng viên được mở rộng để AI so sánh và không được chọn chỉ vì score cao; phải có lập luận chức năng chính phù hợp:\n" + JSON.stringify(tariffCandidates, null, 2),
+            "Phân tích chức năng chính từ dữ liệu người dùng cho nhóm này:\n" +
+              JSON.stringify(
+                batch.map((row) => ({
+                  index: row.index,
+                  principal: analyzePrincipalFunction(base.items[row.index]),
+                })),
+                null,
+                2,
+              ),
             "Dòng hàng cần phân loại trong nhóm:\n" + JSON.stringify(batch, null, 2),
           ].join("\n\n") }] }],
           generationConfig: {
@@ -283,7 +387,7 @@ export async function extractPriorityAI(files, type, transport, signal, schema, 
             maxOutputTokens: 12000,
           },
         };
-        const data = await requestGeminiPriority(body, signal, options, keys);
+        const data = await requestGeminiPriority(body, signal, geminiRequestOptions, keys);
         const content = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
         const patch = hsPatchSchema.parse(jsonText(content));
         currentDraft = merge(currentDraft, patch, type, transport, schema);

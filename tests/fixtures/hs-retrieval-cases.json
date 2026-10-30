@@ -1,0 +1,66 @@
+[
+  {
+    "id": "sm-se300p-solder-paste-cabinet",
+    "description": "Tủ lưu trữ kem hàn thông minh, model SM-SE300P, điện áp AC 220V/50Hz, công suất 2,2kW",
+    "expectedDomain": "solder-paste-management",
+    "expectedTopHs": "84798969",
+    "mustBeat": [
+      "84186910",
+      "84181091"
+    ],
+    "lesson": "Không neo vào chữ tủ/lưu trữ. 8418 chỉ cạnh tranh khi có bằng chứng tạo lạnh; 8479.89 phải được mở khi là máy công nghiệp chuyên dụng."
+  },
+  {
+    "id": "solar-inverter",
+    "description": "Bộ nghịch lưu điện mặt trời, model MIC 3300TL-X2(Pro), công suất 3.3kW",
+    "expectedDomain": "power-conversion",
+    "expectedTopHs": "85044040",
+    "lesson": "Sau khi vào đúng heading 8504 phải tiếp tục phân biệt chức năng con: inverter khác transformer/charger/rectifier."
+  },
+  {
+    "id": "igbt-power-transistor",
+    "description": "Insulated gate bipolar transistor (IGBT), linh kiện bán dẫn công suất",
+    "expectedDomain": "semiconductor",
+    "expectedTopHs": "85412900",
+    "lesson": "Không dừng ở heading 8541; nhận diện transistor/IGBT để ưu tiên nhánh 85412."
+  },
+  {
+    "id": "beverage-cooler",
+    "description": "Tủ làm lạnh đồ uống, có hệ thống làm lạnh, dùng trong cửa hàng",
+    "expectedDomain": "refrigeration",
+    "expectedTopHs": "84186910",
+    "lesson": "Khi công dụng đồ uống và làm lạnh được nêu trực tiếp, 84186910 phải vượt các mã 8418 chung/chuyên dụng khác."
+  },
+  {
+    "id": "electric-mixer",
+    "description": "Máy khuấy trộn hóa chất hoạt động bằng điện",
+    "expectedDomain": "mixing-machine",
+    "expectedTopHs": "84798210",
+    "lesson": "Điện/không điện là điều kiện phân nhóm; không được xếp hai biến thể ngang nhau."
+  },
+  {
+    "id": "high-voltage-insulated-cable",
+    "description": "Dây cáp điện đã cách điện, điện áp định mức 6kV, không gắn đầu nối",
+    "expectedDomain": "electrical-wire",
+    "expectedTopPrefix": "854460",
+    "lesson": "Thông số định lượng như điện áp phải điều khiển retrieval ở cấp phân nhóm khi ngưỡng HS phụ thuộc điện áp."
+  },
+  {
+    "id": "mobile-whiteboard",
+    "description": "Bảng trắng di động",
+    "primaryDescription": "Bảng trắng di động",
+    "supplementalDescription": "",
+    "expectedDomain": "writing-board",
+    "expectedTopHs": "96100090",
+    "lesson": "Nhận diện bản chất bảng dùng để viết/vẽ, không dựa vào từ chung sau khi bỏ dấu."
+  },
+  {
+    "id": "mobile-whiteboard-with-wheels",
+    "description": "Bảng trắng di động",
+    "primaryDescription": "Bảng trắng di động",
+    "supplementalDescription": "có bánh xe",
+    "expectedDomain": "writing-board",
+    "expectedTopHs": "96100090",
+    "lesson": "Bánh xe là thuộc tính phụ; không được làm retrieval đổi sang xe, bánh răng hoặc thiết bị vận chuyển."
+  }
+]

@@ -17,3 +17,12 @@ runtime/
 # Cong cu ben thu ba, co repo git rieng; cai lai bang git clone
 tools/gpt-web-gateway/
 tuandh.txt
+
+# Gói MCP đóng gói cục bộ có node_modules, file chạy, log và thông tin tunnel.
+mcp-server/local-folder-plugin-v*/
+mcp-server/.mcp-root
+mcp-server/.ngrok-domain
+mcp-server/ngrok-mcp.yml
+
+# Tệp rỗng phát sinh do một lệnh terminal lỗi, không phải mã nguồn.
+/\{console.error(e.message)

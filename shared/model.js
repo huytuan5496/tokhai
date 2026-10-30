@@ -125,6 +125,8 @@ export const itemFields = [
 export const emptyItem = () => ({
   code: "",
   description: "",
+  primaryDescription: "",
+  supplementalDescription: "",
   model: "",
   hsCode: "",
   hsReason: "",

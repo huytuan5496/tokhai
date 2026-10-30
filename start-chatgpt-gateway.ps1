@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$OpenLogin
 )
 $ErrorActionPreference = 'Stop'
@@ -8,6 +8,13 @@ $gatewayDir = Join-Path $PSScriptRoot 'tools\gpt-web-gateway'
 $serverFile = Join-Path $gatewayDir 'src\server.js'
 $nodeModules = Join-Path $gatewayDir 'node_modules'
 $portableNode = Join-Path $PSScriptRoot 'runtime\node.exe'
+$portableBrowsers = Join-Path $PSScriptRoot 'runtime\browsers'
+if (Test-Path -LiteralPath $portableBrowsers) {
+    $env:PLAYWRIGHT_BROWSERS_PATH = $portableBrowsers
+    $env:BROWSER_ENGINE = 'patchright'
+    $env:CHROMIUM_CHANNEL = 'chromium'
+    $env:BROWSER_MODE = 'default'
+}
 $dataDir = Join-Path $PSScriptRoot 'data'
 $runtimeFile = Join-Path $dataDir 'gateway-runtime.json'
 $outLog = Join-Path $dataDir 'gateway.log'
@@ -70,6 +77,9 @@ if (Test-Path -LiteralPath $runtimeFile) {
     try {
         $runtime = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
         $existing = Get-CimInstance Win32_Process -Filter "ProcessId = $($runtime.pid)" -ErrorAction SilentlyContinue
+        if ($existing -and (-not $existing.CommandLine -or -not $existing.CommandLine.Contains($serverFile))) {
+            $existing = $null
+        }
     } catch {
         $existing = $null
     }

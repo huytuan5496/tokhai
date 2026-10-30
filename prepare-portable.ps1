@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
 if (-not (Test-Path -LiteralPath 'node_modules')) {
@@ -22,6 +22,14 @@ if (Test-Path -LiteralPath $gatewayPackage) {
     }
 } else {
     Write-Output 'Không tìm thấy tools\gpt-web-gateway; bản portable sẽ chỉ chạy Gemini/app local, không có gateway ChatGPT.'
+}
+
+if (Test-Path -LiteralPath $gatewayPackage) {
+    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PSScriptRoot 'runtime\browsers'
+    $browserCli = Join-Path $gatewayModules 'patchright\cli.js'
+    Write-Output 'Đang chuẩn bị Chromium portable cho Patchright...'
+    & node.exe $browserCli install chromium --no-shell
+    if ($LASTEXITCODE -ne 0) { throw 'Không tải được Chromium cho Patchright.' }
 }
 
 & npm.cmd run build

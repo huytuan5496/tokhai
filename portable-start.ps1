@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
 $nodePath = Join-Path $PSScriptRoot 'runtime\node.exe'
@@ -57,4 +57,14 @@ if (-not $running) {
 }
 
 Write-Output $localUrl
-Start-Process $localUrl
+$chromePaths = @(
+    (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+)
+$chrome = $chromePaths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($chrome) {
+    Start-Process -FilePath $chrome -ArgumentList $localUrl
+} else {
+    Start-Process $localUrl
+}

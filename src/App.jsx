@@ -37,6 +37,10 @@ import {
   Maximize2,
   Minimize2,
   ExternalLink,
+  Settings,
+  RefreshCw,
+  LogIn,
+  LogOut,
 } from "lucide-react";
 import {
   emptyDraft,
@@ -59,15 +63,21 @@ const roles = {
   ignore: "Bỏ qua",
 };
 const appRoutes = [
-  ["library", "/bo-tai-lieu-mau", "Bộ tài liệu mẫu", FolderOpen],
   ["new", "/tao-to-khai-moi", "Tạo tờ khai mới", FileText],
   ["history", "/lich-su-to-khai", "Lịch sử tờ khai", ClipboardList],
-  ["hs", "/goi-y-ma-hs", "Gợi ý mã HS và thuế", FileSearch],
+  ["hs", "/goi-y-ma-hs", "Gợi ý HS tổng hợp", FileSearch],
+  ["hs-review", "/bang-kiem-tra-hs", "Đối chiếu HS trực tiếp", ClipboardList],
   ["ask", "/hoi-dap", "Hỏi đáp tài liệu", MessageCircleQuestion],
   ["docs", "/tai-lieu-phan-mem", "Tài liệu phần mềm", CircleHelp],
+  ["settings", "/cau-hinh", "Cấu hình", Settings],
 ];
 const defaultRoute = "/tao-to-khai-moi";
 const typeText = (type) => (type === "export" ? "Xuất khẩu" : "Nhập khẩu");
+const blankHsReviewRow = (line = "") => ({ line, description: "", currentHs: "" });
+const defaultHsReviewConversationId = "6acc58a2-a93c-83ec-95f8-a8c19d9044e4";
+const conversationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hsReviewChatUrl = (conversationId) =>
+  `https://chatgpt.com/g/g-p-6ab40922a6988191a09ad3eca7435450-app-ai/c/${conversationId}`;
 const iconFor = (file) =>
   /\.xlsx?$/i.test(file.name)
     ? FileSpreadsheet
@@ -138,6 +148,18 @@ const hasValue = (value) =>
   value !== null && value !== undefined && String(value).trim() !== "";
 const displayValue = (value, fallback = "Chưa có") =>
   hasValue(value) ? String(value) : fallback;
+const formatElapsedSeconds = (seconds) => {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (total < 60) return `${total} giây`;
+  const minutes = Math.floor(total / 60);
+  const remain = total % 60;
+  return remain ? `${minutes} phút ${remain} giây` : `${minutes} phút`;
+};
+const formatElapsedMs = (ms) => {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 10000) return `${(value / 1000).toFixed(1)} giây`;
+  return formatElapsedSeconds(Math.round(value / 1000));
+};
 // O <input type="date"> luon tra ve yyyy-mm-dd, con ECUS nhan dd/mm/yyyy.
 // Moi duong copy phai di qua day, neu khong ECUS se tu choi hoac hieu sai ngay.
 const ecusCopyValue = (value, type) => {
@@ -784,6 +806,7 @@ export default function App() {
     [draft, setDraft] = useState(emptyDraft()),
     [tab, setTab] = useState("ecus"),
     [busy, setBusy] = useState(""),
+    [busyScope, setBusyScope] = useState(""),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [comparison, setComparison] = useState({ reference: null, rows: [] }),
@@ -798,10 +821,22 @@ export default function App() {
   const [hsName, setHsName] = useState("");
   const [hsDetail, setHsDetail] = useState("");
   const [hsType, setHsType] = useState("import");
+  const [hsLookupMode, setHsLookupMode] = useState("project-direct");
+  const [hsConversationId, setHsConversationId] = useState("");
   const [hsResult, setHsResult] = useState(null);
+  const [hsBusyStartedAt, setHsBusyStartedAt] = useState(0);
+  const [hsElapsedSeconds, setHsElapsedSeconds] = useState(0);
+  const [hsLastDurationMs, setHsLastDurationMs] = useState(null);
   const [hsConfirmCode, setHsConfirmCode] = useState("");
+  const [hsReviewRows, setHsReviewRows] = useState([blankHsReviewRow("1")]);
+  const [hsReviewResult, setHsReviewResult] = useState(null);
+  const [hsReviewConversationId, setHsReviewConversationId] = useState(() =>
+    window.localStorage.getItem("hsReviewConversationId") || defaultHsReviewConversationId,
+  );
   const [askText, setAskText] = useState("");
   const [askLog, setAskLog] = useState([]);
+  const [askBusyStartedAt, setAskBusyStartedAt] = useState(0);
+  const [askElapsedSeconds, setAskElapsedSeconds] = useState(0);
   const [savingHsIndex, setSavingHsIndex] = useState(null);
   const [activeNoteModal, setActiveNoteModal] = useState(null);
   const [activeNoteTab, setActiveNoteTab] = useState("chugiai");
@@ -809,9 +844,20 @@ export default function App() {
   const [docCategory, setDocCategory] = useState("all");
   const [docQuery, setDocQuery] = useState("");
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [settingsForm, setSettingsForm] = useState(null);
+  const [settingsLoginUrl, setSettingsLoginUrl] = useState("http://localhost:3000/login");
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState("");
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authUser, setAuthUser] = useState("");
+  const [authRole, setAuthRole] = useState("");
+  const [loginForm, setLoginForm] = useState({ username: "", password: "" });
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState("");
   const [route, setRoute] = useState(() => {
     const current = window.location.pathname;
+    if (current === "/login") return "/login";
     return appRoutes.some(([, path]) => path === current)
       ? current
       : defaultRoute;
@@ -821,6 +867,11 @@ export default function App() {
   const pending = useRef(false);
   const abortRef = useRef();
   const token = useRef("");
+  const postLoginRoute = useRef(
+    appRoutes.some(([, path]) => path === window.location.pathname)
+      ? window.location.pathname
+      : "/goi-y-ma-hs",
+  );
   const active = documents.filter(
     (f) => !["reference", "ignore"].includes(f.role),
   );
@@ -829,6 +880,8 @@ export default function App() {
     issues = validateDraft(draft);
   const filled = fields.filter(([key]) => hasValue(draft.header[key])).length;
   const completion = Math.round((filled / fields.length) * 100);
+  const hsBusy = busyScope === "hs" ? busy : "";
+  const askBusy = busyScope === "ask" ? busy : "";
   const sources = Object.fromEntries(
     draft.evidence.map((e) => [e.field, e.source]),
   );
@@ -836,6 +889,17 @@ export default function App() {
     if (path !== window.location.pathname)
       window.history.pushState({}, "", path);
     setRoute(path);
+  }
+  function gotoLogin() {
+    if (route !== "/login" && appRoutes.some(([, path]) => path === route))
+      postLoginRoute.current = route;
+    setAuthUser("");
+    setAuthRole("");
+    setSettingsForm(null);
+    token.current = "";
+    if (window.location.pathname !== "/login")
+      window.history.replaceState({}, "", "/login");
+    setRoute("/login");
   }
   async function api(url, body, options = {}) {
     const res = await fetch(url, {
@@ -858,14 +922,47 @@ export default function App() {
       const data = await res
         .json()
         .catch(() => ({ error: "Không kết nối được ứng dụng local." }));
+      if (res.status === 401) gotoLogin();
       if (url === "/api/extract" && body?.mode === "ai") setAiStatus("error");
       throw new Error(data.error || "Yêu cầu thất bại.");
     }
     return options.binary ? res.blob() : res.json();
   }
-  async function task(label, fn) {
+  async function login(event) {
+    event.preventDefault();
+    setLoginBusy(true);
+    setLoginError("");
+    try {
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(loginForm),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Không đăng nhập được.");
+      setAuthUser(data.user || loginForm.username);
+      setAuthRole(data.role || "user");
+      setLoginForm((current) => ({ ...current, password: "" }));
+      const destination = postLoginRoute.current || "/goi-y-ma-hs";
+      window.history.replaceState({}, "", destination);
+      setRoute(destination);
+    } catch (e) {
+      setLoginError(e.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+  async function logout() {
+    try {
+      await fetch("/api/logout", { method: "POST" });
+    } catch {
+    }
+    gotoLogin();
+  }
+  async function task(label, fn, scope = "global") {
     if (pending.current) return;
     pending.current = true;
+    setBusyScope(scope);
     setBusy(label);
     setError("");
     setNotice("");
@@ -880,6 +977,7 @@ export default function App() {
     } finally {
       pending.current = false;
       setBusy("");
+      setBusyScope("");
     }
   }
   async function copyToClipboard(value, label = "dữ liệu") {
@@ -972,12 +1070,97 @@ return
   async function askDocs() {
     const question = askText.trim();
     if (!question) return;
-    await task("Đang tra tài liệu", async () => {
-      const result = await api("/api/ask", { question });
-      setAskLog((log) => [{ ...result, id: Date.now() }, ...log]);
-      setAskText("");
-    });
+
+    // Hỏi đáp chỉ hiển thị một lượt hiện tại. Xóa câu trả lời cũ ngay khi gửi
+    // câu mới để người dùng thấy trạng thái loading, không cần F5 và không tích
+    // lũy lịch sử UI dù backend vẫn dùng chung conversation ID.
+    setAskLog([]);
+    setAskText("");
+    const requestStartedAt = Date.now();
+    setAskBusyStartedAt(requestStartedAt);
+    setAskElapsedSeconds(0);
+
+    try {
+      await task("Đang tra tài liệu", async () => {
+        const result = await api("/api/ask", { question });
+        setAskLog([{ ...result, id: Date.now(), durationMs: Date.now() - requestStartedAt }]);
+      }, "ask");
+    } finally {
+      setAskBusyStartedAt(0);
+    }
   }
+  async function loadSettings() {
+    try {
+      const data = await api("/api/settings");
+      setSettingsForm(data.settings || {});
+      setSettingsLoginUrl(data.chatgptLoginUrl || "http://localhost:3000/login");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  async function saveSettings() {
+    if (!settingsForm) return;
+    setSettingsSaving(true);
+    setSettingsMessage("");
+    setError("");
+    try {
+      const data = await api("/api/settings", { settings: settingsForm });
+      setSettingsForm(data.settings || settingsForm);
+      setSettingsLoginUrl(data.chatgptLoginUrl || settingsLoginUrl);
+      setConfig((current) => ({
+        ...(current || {}),
+        hsAi: data.hsAi,
+        askAi: data.askAi,
+        hsConversations: data.hsConversations || [],
+        hsDefaultConversationId: data.hsDefaultConversationId || "",
+        ...data.hsAi,
+      }));
+      setSettingsMessage("Đã lưu cấu hình. Các lượt gọi mới sẽ dùng cấu hình này ngay.");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSettingsSaving(false);
+    }
+  }
+  const setSetting = (key, value) =>
+    setSettingsForm((current) => ({ ...(current || {}), [key]: value }));
+  const hsConversationRows = Array.isArray(settingsForm?.hsChatgptConversations)
+    ? settingsForm.hsChatgptConversations
+    : [];
+  const setHsConversationRows = (rows) =>
+    setSettingsForm((current) => ({
+      ...(current || {}),
+      hsChatgptConversations: rows,
+    }));
+  const updateHsConversationRow = (index, key, value) => {
+    const currentRows = hsConversationRows;
+    const oldId = currentRows[index]?.id || "";
+    const nextRows = currentRows.map((row, rowIndex) =>
+      rowIndex === index
+        ? (key === "id" ? { ...row, id: value, url: "" } : { ...row, [key]: value })
+        : row,
+    );
+    setSettingsForm((current) => ({
+      ...(current || {}),
+      hsChatgptConversations: nextRows,
+      ...(key === "id" && current?.hsChatgptDefaultConversationId === oldId
+        ? { hsChatgptDefaultConversationId: value }
+        : {}),
+    }));
+  };
+  const removeHsConversationRow = (index) => {
+    const removed = hsConversationRows[index];
+    const nextRows = hsConversationRows.filter((_, rowIndex) => rowIndex !== index);
+    setSettingsForm((current) => ({
+      ...(current || {}),
+      hsChatgptConversations: nextRows,
+      hsChatgptDefaultConversationId:
+        current?.hsChatgptDefaultConversationId === removed?.id
+          ? (nextRows[0]?.id || "")
+          : (current?.hsChatgptDefaultConversationId || ""),
+    }));
+  };
+
   async function refreshSaved() {
     const data = await api("/api/drafts");
     setSaved(data.drafts);
@@ -997,15 +1180,51 @@ return
   useEffect(() => {
     (async () => {
       try {
+        const res = await fetch("/api/session");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.authenticated) {
+          gotoLogin();
+          return;
+        }
+        setAuthUser(data.user || "bichngoc");
+        setAuthRole(data.role || "user");
+        if (window.location.pathname === "/login") {
+          const destination = postLoginRoute.current || "/goi-y-ma-hs";
+          window.history.replaceState({}, "", destination);
+          setRoute(destination);
+        }
+      } catch {
+        gotoLogin();
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
+  }, []);
+  useEffect(() => {
+    if (!authChecked || !authUser) return;
+    (async () => {
+      try {
         const c = await api("/api/config");
         token.current = c.csrf;
         setConfig(c);
+        setHsConversationId(c.hsDefaultConversationId || c.hsConversations?.[0]?.id || "");
+        setHsReviewConversationId((current) =>
+          window.localStorage.getItem("hsReviewConversationId") ||
+          c.hsReviewConversationId ||
+          current ||
+          defaultHsReviewConversationId,
+        );
         await refreshSaved();
       } catch (e) {
         setError(e.message);
       }
     })();
-  }, []);
+  }, [authChecked, authUser]);
+  useEffect(() => {
+    const conversationId = hsReviewConversationId.trim().toLowerCase();
+    if (conversationIdPattern.test(conversationId))
+      window.localStorage.setItem("hsReviewConversationId", conversationId);
+  }, [hsReviewConversationId]);
   useEffect(() => {
     if (!referenceId) {
       setComparison({ reference: null, rows: [] });
@@ -1045,6 +1264,40 @@ return
     };
   }, [viewer]);
   useEffect(() => {
+    if (route === "/cau-hinh" && authRole === "admin" && !settingsForm) loadSettings();
+  }, [route, settingsForm, authRole]);
+  useEffect(() => {
+    const rows = config?.hsConversations || [];
+    if (!rows.length) {
+      if (hsConversationId) setHsConversationId("");
+      return;
+    }
+    if (!rows.some((row) => row.id === hsConversationId))
+      setHsConversationId(config?.hsDefaultConversationId || rows[0].id);
+  }, [config?.hsConversations, config?.hsDefaultConversationId, hsConversationId]);
+  useEffect(() => {
+    if (!hsBusyStartedAt) {
+      setHsElapsedSeconds(0);
+      return;
+    }
+    const updateElapsed = () =>
+      setHsElapsedSeconds(Math.max(0, Math.floor((Date.now() - hsBusyStartedAt) / 1000)));
+    updateElapsed();
+    const timer = setInterval(updateElapsed, 250);
+    return () => clearInterval(timer);
+  }, [hsBusyStartedAt]);
+  useEffect(() => {
+    if (!askBusyStartedAt) {
+      setAskElapsedSeconds(0);
+      return;
+    }
+    const updateElapsed = () =>
+      setAskElapsedSeconds(Math.max(0, Math.floor((Date.now() - askBusyStartedAt) / 1000)));
+    updateElapsed();
+    const timer = setInterval(updateElapsed, 250);
+    return () => clearInterval(timer);
+  }, [askBusyStartedAt]);
+  useEffect(() => {
     if (route === "/tai-lieu-phan-mem" && docList.length === 0) {
       setLoadingDocs(true);
       fetch("/api/reference-docs")
@@ -1068,14 +1321,18 @@ return
   }, []);
   useEffect(() => {
     const current = window.location.pathname;
-    if (!appRoutes.some(([, path]) => path === current)) {
+    if (current !== "/login" && !appRoutes.some(([, path]) => path === current)) {
       window.history.replaceState({}, "", defaultRoute);
       setRoute(defaultRoute);
     }
     const handler = () => {
       const current = window.location.pathname;
       setRoute(
-        appRoutes.some(([, path]) => path === current) ? current : defaultRoute,
+        current === "/login"
+          ? "/login"
+          : appRoutes.some(([, path]) => path === current)
+            ? current
+            : defaultRoute,
       );
     };
     window.addEventListener("popstate", handler);
@@ -1255,6 +1512,10 @@ return
   async function suggestProduct() {
     if (!hsName.trim()) return;
     await task("Đang chuẩn bị yêu cầu AI gợi ý mã HS và thuế", async () => {
+      const requestStartedAt = Date.now();
+      setHsBusyStartedAt(requestStartedAt);
+      setHsElapsedSeconds(0);
+      setHsLastDurationMs(null);
       setHsResult(null);
       const controller = new AbortController();
       abortRef.current = controller;
@@ -1271,9 +1532,23 @@ return
         finally { polling = false; }
       }, 900);
       try {
-        const result = await api("/api/hs-suggest", { description: hsName.trim(), detail: hsDetail.trim(), type: hsType, progressId }, { signal: controller.signal });
+        const result = await api(
+          "/api/hs-suggest",
+          {
+            description: hsName.trim(),
+            detail: hsDetail.trim(),
+            type: hsType,
+            progressId,
+            conversationId: hsConversationId,
+            lookupMode: hsLookupMode,
+          },
+          { signal: controller.signal },
+        );
+        const durationMs = Date.now() - requestStartedAt;
         setHsResult(result);
-        setHsConfirmCode(result.item?.hsCode || result.candidates?.find((row) => row.selected)?.hsCode || result.candidates?.[0]?.hsCode || "");
+        setHsLastDurationMs(durationMs);
+        setNotice(`Đã có kết quả sau ${formatElapsedMs(durationMs)}.`);
+        setHsConfirmCode(result.item?.hsCode || result.candidates?.find((row) => row.selected)?.hsCode || "");
         setAiStatus(result.processing.status === "succeeded" ? "ready" : "error");
       } catch (error) {
         if (error.name === "AbortError") throw new Error("Đã hủy lượt gợi ý mã HS.");
@@ -1281,8 +1556,9 @@ return
       } finally {
         finished = true;
         clearInterval(poll);
+        setHsBusyStartedAt(0);
       }
-    });
+    }, "hs");
   }
   async function confirmHsSuggestion() {
     const hsCode = String(hsConfirmCode || "").replace(/\D/g, "").slice(0, 8);
@@ -1311,10 +1587,76 @@ return
       setHsResult((current) => current ? {
         ...current,
         item: { ...current.item, hsCode, tradeTaxCode, exportTaxRate: taxRate, vatTaxRate: vatRate },
+        selectionSource: "user-confirmed",
         candidates: current.candidates.map((row) => ({ ...row, selected: row.hsCode === hsCode })),
         processing: { ...current.processing, cached: false },
       } : current);
     });
+  }
+  const setHsReviewRow = (index, key, value) => {
+    setHsReviewRows((current) => current.map((row, rowIndex) =>
+      rowIndex === index ? { ...row, [key]: value } : row,
+    ));
+  };
+  const loadDraftIntoHsReview = () => {
+    const rows = (draft.items || []).slice(0, 20).map((item, index) => ({
+      line: String(index + 1),
+      description: [item.primaryDescription || item.description, item.supplementalDescription]
+        .filter(Boolean)
+        .join(" - "),
+      currentHs: /^\d{8}$/.test(String(item.hsCode || "")) ? String(item.hsCode) : "",
+    })).filter((row) => row.description);
+    if (!rows.length) {
+      setNotice("Tờ khai đang mở chưa có dòng hàng. Bạn có thể nhập trực tiếp vào bảng đối chiếu HS.");
+      return;
+    }
+    setHsReviewRows(rows);
+    setHsReviewResult(null);
+    setNotice(`Đã lấy ${rows.length} dòng hàng từ tờ khai đang mở.`);
+  };
+  async function runHsReview() {
+    const conversationId = hsReviewConversationId.trim().toLowerCase();
+    if (!conversationIdPattern.test(conversationId)) {
+      setError("Conversation ID phải là UUID hợp lệ.");
+      return;
+    }
+    const items = hsReviewRows
+      .map((row, index) => ({
+        line: String(row.line || index + 1).trim(),
+        description: String(row.description || "").trim(),
+        currentHs: String(row.currentHs || "").replace(/\D/g, "").slice(0, 8),
+      }))
+      .filter((row) => row.description);
+    if (!items.length) {
+      setError("Nhập ít nhất một dòng hàng cần đối chiếu HS.");
+      return;
+    }
+    const invalidHs = items.find((row) => row.currentHs && !/^\d{8}$/.test(row.currentHs));
+    if (invalidHs) {
+      setError(`Mã HS hiện tại ở dòng ${invalidHs.line} phải có 8 chữ số.`);
+      return;
+    }
+    await task("Đang gửi bảng hàng vào đoạn chat Project đối chiếu HS", async () => {
+      const result = await api("/api/hs-review", { items, type: hsType, conversationId });
+      setHsReviewResult(result);
+      setAiStatus("ready");
+      setNotice(`Đã nhận bảng đối chiếu ${result.rows?.length || 0} dòng từ đoạn chat Project.`);
+    }, "hs");
+  }
+  async function downloadHsReviewWord() {
+    if (!hsReviewResult?.rows?.length) return;
+    await task("Đang tạo file Word có hyperlink", async () => {
+      const blob = await api("/api/hs-review/word", hsReviewResult, { binary: true });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `Bang_kiem_tra_HS_${new Date().toISOString().slice(0, 10)}.docx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice("Đã tạo file Word. Các nguồn web trong bảng được giữ dưới dạng hyperlink có thể nhấp.");
+    }, "hs");
   }
   async function upload(fileList) {
     await task("Đang nạp chứng từ", async () => {
@@ -1569,6 +1911,77 @@ return
     return true;
   });
 
+  if (!authChecked) {
+    return (
+      <div className="login-shell">
+        <div className="login-panel">
+          <LoaderCircle size={22} className="spin" />
+          <span>Đang kiểm tra phiên đăng nhập...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <div className="login-shell">
+        <form className="login-card" onSubmit={login}>
+          <div className="login-brand">
+            <span className="brand-mark">
+              <Files size={23} />
+            </span>
+            <div>
+              <strong>Tờ khai</strong>
+              <span>Đăng nhập để tiếp tục</span>
+            </div>
+          </div>
+          <label>
+            <span>Tài khoản</span>
+            <input
+              autoFocus
+              value={loginForm.username}
+              onChange={(event) =>
+                setLoginForm((current) => ({
+                  ...current,
+                  username: event.target.value,
+                }))
+              }
+              autoComplete="username"
+            />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input
+              type="password"
+              value={loginForm.password}
+              onChange={(event) =>
+                setLoginForm((current) => ({
+                  ...current,
+                  password: event.target.value,
+                }))
+              }
+              autoComplete="current-password"
+            />
+          </label>
+          {loginError && (
+            <div className="login-error" role="alert">
+              <AlertTriangle size={16} />
+              {loginError}
+            </div>
+          )}
+          <button
+            className="button primary login-submit"
+            type="submit"
+            disabled={loginBusy || !loginForm.username.trim() || !loginForm.password}
+          >
+            {loginBusy ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
+            Đăng nhập
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -1582,6 +1995,10 @@ return
           </div>
         </div>
         <div className="top-actions">
+          <button className="user-chip" type="button" onClick={logout} title="Đăng xuất">
+            <LogOut size={15} />
+            {authUser}
+          </button>
           <span className="local-label">
             <span className="dot" />
             Không gian làm việc local
@@ -1628,9 +2045,129 @@ return
       </nav>
       <div className="workspace">
         <main>
-          {route === "/goi-y-ma-hs" ? (
+          {route === "/goi-y-ma-hs" || route === "/bang-kiem-tra-hs" ? (
             <section className="hs-suggestion-page">
-              <div className="hs-page-heading"><FileSearch size={23} /><h1>Gợi ý mã HS và thuế</h1></div>
+              <div className="hs-page-heading"><FileSearch size={23} /><h1>{route === "/bang-kiem-tra-hs" ? "Đối chiếu HS trực tiếp bằng ChatGPT" : "Gợi ý mã HS và thuế — AI tổng hợp"}</h1></div>
+              {route === "/bang-kiem-tra-hs" && <section className="hs-review-panel" aria-labelledby="hs-review-title">
+                <div className="hs-review-heading">
+                  <div>
+                    <h2 id="hs-review-title">Đối chiếu HS từ đoạn chat Project</h2>
+                    <p>
+                      Gửi nguyên dữ liệu bạn nhập vào đúng đoạn chat, nhận bảng kết quả và tải Word có hyperlink nguồn.
+                    </p>
+                  </div>
+                </div>
+                <div className="hs-review-direct-badge">
+                  <ShieldCheck size={17} />
+                  <span><strong>ChatGPT trực tiếp</strong> · Không qua Gemini · Không qua bộ xếp hạng mã HS local</span>
+                </div>
+                <div className="hs-review-conversation-row">
+                  <label htmlFor="hs-review-conversation-id">Conversation ID</label>
+                  <input
+                    id="hs-review-conversation-id"
+                    value={hsReviewConversationId}
+                    maxLength={36}
+                    spellCheck="false"
+                    disabled={!!busy}
+                    placeholder={defaultHsReviewConversationId}
+                    onChange={(event) => {
+                      setHsReviewConversationId(event.target.value.trim());
+                      setHsReviewResult(null);
+                    }}
+                  />
+                  {conversationIdPattern.test(hsReviewConversationId.trim()) && <a
+                    className="button"
+                    href={hsReviewChatUrl(hsReviewConversationId.trim().toLowerCase())}
+                    target="_blank"
+                    rel="noreferrer"
+                  ><ExternalLink size={15} />Mở đoạn chat</a>}
+                  <small>
+                    {conversationIdPattern.test(hsReviewConversationId.trim())
+                      ? "ID hợp lệ; được lưu trên trình duyệt và dùng cho lượt tiếp theo."
+                      : "ID phải đúng định dạng UUID."}
+                  </small>
+                </div>
+                <div className="hs-review-toolbar">
+                  <button className="button" type="button" disabled={!!busy} onClick={loadDraftIntoHsReview}>
+                    <ClipboardList size={15} />Lấy dòng hàng từ tờ khai đang mở
+                  </button>
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={!!busy || hsReviewRows.length >= 20}
+                    onClick={() => setHsReviewRows((rows) => [...rows, blankHsReviewRow(String(rows.length + 1))])}
+                  >
+                    <Plus size={15} />Thêm dòng
+                  </button>
+                  <span>Tối đa 20 dòng mỗi lượt</span>
+                </div>
+                <div className="hs-review-input-wrap">
+                  <table className="hs-review-input-table">
+                    <thead><tr><th>Dòng</th><th>Tên hàng / model / thông số</th><th>HS hiện tại</th><th aria-label="Xóa" /></tr></thead>
+                    <tbody>
+                      {hsReviewRows.map((row, index) => <tr key={index}>
+                        <td><input value={row.line} maxLength={30} disabled={!!busy} aria-label={`Dòng hàng ${index + 1}`}
+                          onChange={(event) => setHsReviewRow(index, "line", event.target.value)} /></td>
+                        <td><textarea value={row.description} maxLength={4000} disabled={!!busy} aria-label={`Tên hàng dòng ${index + 1}`}
+                          placeholder="Tên hàng, model, vật liệu, công suất, công dụng..."
+                          onChange={(event) => setHsReviewRow(index, "description", event.target.value)} /></td>
+                        <td><input value={row.currentHs} maxLength={8} inputMode="numeric" disabled={!!busy} aria-label={`Mã HS hiện tại dòng ${index + 1}`}
+                          placeholder="8 chữ số"
+                          onChange={(event) => setHsReviewRow(index, "currentHs", event.target.value.replace(/\D/g, "").slice(0, 8))} /></td>
+                        <td><IconButton type="button" title="Xóa dòng" disabled={!!busy || hsReviewRows.length === 1}
+                          onClick={() => setHsReviewRows((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}><X size={15} /></IconButton></td>
+                      </tr>)}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="hs-review-submit-row">
+                  <button
+                    className="button primary"
+                    type="button"
+                    disabled={!!busy || !conversationIdPattern.test(hsReviewConversationId.trim()) || !hsReviewRows.some((row) => row.description.trim())}
+                    onClick={runHsReview}
+                  >
+                    {hsBusy ? <LoaderCircle size={16} className="spin" /> : <FileSearch size={16} />}
+                    Gửi trực tiếp vào đoạn chat
+                  </button>
+                </div>
+                {hsReviewResult?.rows?.length ? <div className="hs-review-result">
+                  <div className="hs-review-result-heading">
+                    <div>
+                      <h3>Kết quả đối chiếu HS</h3>
+                      {hsReviewResult.summary && <p>{hsReviewResult.summary}</p>}
+                      {hsReviewResult.direct && <p className="hs-review-result-provider">Nguồn xử lý: ChatGPT trực tiếp · Conversation {hsReviewResult.conversationId}</p>}
+                    </div>
+                    <button className="button primary" type="button" disabled={!!busy} onClick={downloadHsReviewWord}>
+                      <Download size={16} />Tải file Word có hyperlink
+                    </button>
+                  </div>
+                  <div className="hs-review-result-wrap">
+                    <table className="hs-review-result-table">
+                      <thead><tr><th>Dòng</th><th>Tên hàng / model</th><th>HS hiện tại</th><th>Đề xuất / kết quả</th><th>Nhận định, lý do và nguồn</th></tr></thead>
+                      <tbody>{hsReviewResult.rows.map((row, index) => <tr key={`${row.line}-${index}`}>
+                        <td>{row.line}</td>
+                        <td>{row.description}</td>
+                        <td><strong>{row.currentHs || "-"}</strong></td>
+                        <td><strong>{row.result}</strong><b>{row.proposedHs || "-"}</b><small>Tin cậy: {row.confidence}</small></td>
+                        <td>
+                          <p>{row.reason}</p>
+                          {row.sources?.length ? <div className="hs-review-sources">
+                            <strong>Nguồn:</strong>
+                            {row.sources.map((source, sourceIndex) => source.url ? (
+                              <a key={sourceIndex} href={source.url} target="_blank" rel="noreferrer">{source.label || source.url}</a>
+                            ) : <span key={sourceIndex}>{source.label}</span>)}
+                          </div> : null}
+                        </td>
+                      </tr>)}</tbody>
+                    </table>
+                  </div>
+                  {hsReviewResult.warnings?.length ? <ul className="hs-review-warnings">
+                    {hsReviewResult.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+                  </ul> : null}
+                </div> : null}
+              </section>}
+              {route === "/goi-y-ma-hs" && <>
               <form className="hs-search-form" onSubmit={(event) => { event.preventDefault(); suggestProduct(); }}>
                 <label htmlFor="hs-product-name">Tên sản phẩm</label>
                 <div className="hs-search-row">
@@ -1641,23 +2178,83 @@ return
                       <button type="button" key={value} disabled={!!busy} aria-pressed={hsType === value}
                         className={hsType === value ? "selected" : ""} onClick={() => setHsType(value)}>{label}</button>)}
                   </div>
-                  <button className="button primary" type="submit" disabled={!!busy || !config || !hsName.trim()}>
-                    {busy ? <LoaderCircle size={16} className="spin" /> : <FileSearch size={16} />}Gợi ý
+                  <button
+                    className="button primary"
+                    type="submit"
+                    disabled={!!busy || !config || !hsName.trim() || (hsLookupMode === "project-direct" && !hsConversationId)}
+                  >
+                    {hsBusy ? <LoaderCircle size={16} className="spin" /> : <FileSearch size={16} />}Gợi ý
                   </button>
                 </div>
                 <label htmlFor="hs-product-detail" className="hs-detail-label">Mô tả bổ sung</label>
                 <textarea id="hs-product-detail" className="hs-detail-input" value={hsDetail} maxLength={4000} disabled={!!busy}
                   onChange={(event) => setHsDetail(event.target.value)}
                   placeholder="Ví dụ: vật liệu, cấu tạo, điện áp/công suất, công dụng, dùng cho máy/xe nào, có cách điện hay không..." />
+                <div className="hs-ai-options-row">
+                  <label htmlFor="hs-lookup-mode">
+                    <span>Cách tra cứu</span>
+                    <select
+                      id="hs-lookup-mode"
+                      value={hsLookupMode}
+                      disabled={!!busy}
+                      onChange={(event) => setHsLookupMode(event.target.value)}
+                    >
+                      <option value="hybrid">Chuẩn · Local trước, AI kiểm tra sau</option>
+                      <option value="project-direct">Hỏi trực tiếp Project có tài liệu</option>
+                    </select>
+                    <small>
+                      Mặc định hỏi trực tiếp đúng đoạn chat trong Project có tài liệu. App gửi thẳng tên hàng + mô tả, sau đó vẫn kiểm tra mã trả về có tồn tại trong biểu thuế local mới nhất.
+                    </small>
+                  </label>
+                  <label htmlFor="hs-conversation-select">
+                    <span>Conversation AI trả phí</span>
+                    <select
+                      id="hs-conversation-select"
+                      value={hsConversationId}
+                      disabled={!!busy || !(config?.hsConversations || []).length}
+                      onChange={(event) => setHsConversationId(event.target.value)}
+                    >
+                      {!(config?.hsConversations || []).length ? (
+                        <option value="">Chưa cấu hình conversation Tra HS</option>
+                      ) : (
+                        (config?.hsConversations || []).map((row) => (
+                          <option key={row.id} value={row.id}>
+                            {row.label}{row.id === config?.hsDefaultConversationId ? " · Mặc định" : ""}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <small>
+                      Chế độ chuẩn dùng conversation khi Provider có AI trả phí; chế độ hỏi trực tiếp Project luôn dùng conversation này và không âm thầm chuyển sang AI free.
+                    </small>
+                  </label>
+                  <div className="hs-provider-summary">
+                    <span>Provider hiện tại</span>
+                    <strong>{config?.hsAi?.providerLabel || config?.providerLabel || "Chưa tải cấu hình"}</strong>
+                  </div>
+                </div>
               </form>
-              {busy && <div className="busy" role="status"><LoaderCircle size={16} className="spin" />{busy}
-                <button type="button" onClick={() => abortRef.current?.abort()}>Hủy</button></div>}
+              {hsBusy && <div className="busy" role="status">
+                <LoaderCircle size={16} className="spin" />
+                <span>{hsBusy}</span>
+                <strong className="busy-elapsed">Đã chờ {formatElapsedSeconds(hsElapsedSeconds)}</strong>
+                <button type="button" onClick={() => abortRef.current?.abort()}>Hủy</button>
+              </div>}
               {error && <div className="hs-feedback error" role="alert"><AlertTriangle size={17} />{error}</div>}
               {notice && <div className="hs-feedback" role="status"><Check size={16} />{notice}</div>}
-              {!hsResult && !busy && !error && <div className="hs-search-empty"><FileSearch size={32} /><span>Chưa có kết quả gợi ý</span></div>}
+              {!hsResult && !hsBusy && !error && <div className="hs-search-empty"><FileSearch size={32} /><span>Chưa có kết quả gợi ý</span></div>}
               {hsResult && <div className="hs-result">
                 <div className="hs-result-heading">
-                  <div><h2>{hsResult.description}</h2><span>{hsResult.candidates?.length ? `Có ${hsResult.candidates.length} kết quả tham khảo${hsResult.processing?.cached ? " · Kết quả đã lưu" : ""} · Cần soát trước khi khai` : "AI chưa hoàn tất · Cần kiểm tra lại"}</span></div>
+                  <div>
+                    <h2>{hsResult.description}</h2>
+                    <span>
+                      {hsResult.candidates?.length
+                        ? `Hiển thị ${hsResult.candidates.length} ứng viên tham khảo${hsResult.candidateStats?.totalRetrieved > hsResult.candidates.length ? ` · đã ẩn ${hsResult.candidateStats.totalRetrieved - hsResult.candidates.length} kết quả ít liên quan` : ""}${hsResult.processing?.cached ? " · Kết quả đã lưu" : ""}${hsLastDurationMs != null ? ` · Có kết quả sau ${formatElapsedMs(hsLastDurationMs)}` : ""} · Cần soát trước khi khai`
+                        : hsResult.processing?.status === "succeeded"
+                          ? "AI chưa đủ căn cứ chọn mã · Không tự điền ứng viên ít liên quan"
+                          : "AI chưa hoàn tất · Cần kiểm tra lại"}
+                    </span>
+                  </div>
                   <div className="hs-result-actions">
                     <label>
                       <span>Mã HS xác nhận</span>
@@ -1669,13 +2266,13 @@ return
                       <Check size={15} />Xác nhận kết quả
                     </button>
                     <button className="button" type="button" disabled={!hsResult.candidates?.length} onClick={() => copyToClipboard([
-                      ["Tên sản phẩm", "Mô tả bổ sung", "Mã HS", "Mô tả", "Mã biểu thuế", `Thuế ${hsResult.type === "import" ? "NK" : "XK"}`, "VAT", "Nguồn / Thuế", "Ghi chú"].join("\t"),
+                      ["Tên sản phẩm", "Mô tả bổ sung", "Mã HS", "Mô tả", "Biểu thuế", `Thuế ${hsResult.type === "import" ? "NK" : "XK"}`, "VAT", "Nguồn / Thuế", "Ghi chú"].join("\t"),
                       ...(hsResult.candidates || []).map((row) => [
                         hsResult.description,
                         hsResult.detail || "",
                         row.hsCode,
                         row.displayDescriptionVi || row.descriptionVi || "",
-                        row.tradeTaxCode || "-",
+                        (row.tariffSchedules || []).map((schedule) => `${schedule.name}: ${schedule.rawRate}`).join(" | ") || row.tariffScheduleName || "-",
                         row.taxRate == null ? "Chưa có" : `${row.taxRate}%`,
                         row.vatRateRaw || (row.vatRate == null ? "Chưa có" : `${row.vatRate}%`),
                         row.taxSource ? `${row.source || ""} (${row.taxSource})` : (row.source || ""),
@@ -1684,13 +2281,52 @@ return
                     ].join("\n"), "bảng gợi ý mã HS và thuế")}><Copy size={15} />Copy bảng</button>
                   </div>
                 </div>
+                {!hsResult.item?.hsCode && (
+                  <div className="hs-feedback warning">
+                    AI chưa đủ căn cứ để tự chọn một mã HS đáng tin cậy. Các dòng bên dưới chỉ là ứng viên tìm kiếm; hãy bổ sung vật liệu, cấu tạo và công dụng hoặc chọn thủ công sau khi soát.
+                  </div>
+                )}
+                {hsResult.principalAnalysis?.domain && (
+                  <details className="hs-principal-analysis" open>
+                    <summary>Phân tích chức năng chính trước khi chọn HS</summary>
+                    <div className="hs-principal-grid">
+                      <div>
+                        <strong>Dấu hiệu nhận diện</strong>
+                        <p>
+                          {hsResult.principalAnalysis.features?.length
+                            ? hsResult.principalAnalysis.features.map((feature) => feature.label).join(" · ")
+                            : "Chưa nhận diện đủ chức năng từ mô tả hiện có."}
+                        </p>
+                      </div>
+                      <div>
+                        <strong>Nhóm cần so sánh</strong>
+                        <ul>
+                          {(hsResult.principalAnalysis.headingHypotheses || []).map((heading) => (
+                            <li key={heading.heading}>
+                              <b>{heading.heading}</b> — {heading.reason}
+                              {heading.condition ? <small>{heading.condition}</small> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      {hsResult.principalAnalysis.missingFacts?.length ? (
+                        <div>
+                          <strong>Thông tin còn thiếu để chốt</strong>
+                          <ul>
+                            {hsResult.principalAnalysis.missingFacts.map((fact, index) => <li key={index}>{fact}</li>)}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </div>
+                  </details>
+                )}
                 {hsResult.candidates?.length ? <div className="hs-candidate-table-wrap">
                   <table className="hs-candidate-table">
                     <thead>
                       <tr>
                         <th>Mã HS</th>
                         <th>Mô tả trong biểu thuế</th>
-                        <th>Mã biểu thuế</th>
+                        <th>Biểu thuế áp dụng</th>
                         <th>Thuế {hsResult.type === "import" ? "NK" : "XK"}</th>
                         <th>VAT</th>
                         <th>Nguồn / độ khớp</th>
@@ -1708,15 +2344,51 @@ return
                           style={{ cursor: "pointer" }}
                           title="Bấm để chọn mã HS này"
                         >
-                        <td><strong>{row.hsCode}</strong>{isPriority && <span>{row.selected ? "AI chọn" : "Ưu tiên"}</span>}</td>
+                        <td>
+                          <strong>{row.hsCode}</strong>
+                          {isPriority && (
+                            <span>
+                              {row.selected
+                                ? hsResult.selectionSource === "history"
+                                  ? "Lịch sử khớp mạnh"
+                                  : hsResult.selectionSource === "tariff-fallback"
+                                    ? "Tạm chọn từ biểu thuế"
+                                    : hsResult.selectionSource === "user-confirmed"
+                                      ? "Bạn đã xác nhận"
+                                      : "AI đề xuất"
+                                : "Bạn đang chọn"}
+                            </span>
+                          )}
+                          {!isPriority && row.referenceAlternative && <span>Tham khảo cùng phân nhóm</span>}
+                          {!isPriority && !row.referenceAlternative && row.expandedReference && <span>Tham khảo mở rộng</span>}
+                        </td>
                         <td>
                           {row.displayDescriptionVi || row.descriptionVi || "Chưa có mô tả"}
                         </td>
                         <td>
-                          {row.tradeTaxCode ? (
-                            <span className="badge-tax-code" title="Mã biểu thuế XNK theo lịch sử tờ khai">{row.tradeTaxCode}</span>
+                          {(row.tariffSchedules || []).length ? (
+                            <details className="tariff-schedule-list" onClick={(event) => event.stopPropagation()}>
+                              <summary>
+                                <strong>{row.tariffScheduleName || row.tariffSchedules[0]?.name || "Xem biểu thuế"}</strong>
+                                {row.taxRate != null ? ` · ${fmt(row.taxRate)}%` : ""}
+                              </summary>
+                              <div className="tariff-schedule-options">
+                                {row.tariffSchedules.map((schedule, index) => (
+                                  <div key={`${schedule.name}-${index}`}>
+                                    <span>{schedule.name}</span>
+                                    <b>{schedule.rawRate}</b>
+                                  </div>
+                                ))}
+                              </div>
+                              <small>{row.tariffSchedules.length} biểu thuế có dữ liệu cho HS này trong file</small>
+                            </details>
+                          ) : row.tariffScheduleName ? (
+                            <>
+                              <strong>{row.tariffScheduleName}</strong>
+                              <small>Tra theo HS trong file Biểu thuế XNK</small>
+                            </>
                           ) : (
-                            <span className="text-muted">-</span>
+                            <small className="text-muted">Không có dữ liệu biểu thuế</small>
                           )}
                         </td>
                         <td>
@@ -1728,8 +2400,14 @@ return
                           {row.taxSource === "Kho HS nội bộ" && row.vatRate != null && <small className="tax-source-tag" title="Thuế suất VAT thực tế theo lịch sử tờ khai"> (Thực tế)</small>}
                         </td>
                         <td>
-                          {row.source || "Biểu thuế cache"}
-                          {row.score != null && <small>Khớp {Math.round(row.score * 100)}%</small>}
+                          {row.referenceAlternative
+                            ? "Biểu thuế · mã gần cấu trúc"
+                            : row.expandedReference
+                              ? "Biểu thuế · ứng viên mở rộng"
+                              : row.source === "Kho HS nội bộ"
+                                ? "Lịch sử đã khai"
+                                : (row.source || "Biểu thuế cache")}
+                          {row.score != null && <small>Điểm xếp hạng {Math.round(row.score * 100)}%</small>}
                         </td>
                         <td>
                           <div className="hs-candidate-reason">{row.reason || (isPriority ? hsResult.item.hsReason : "")}</div>
@@ -1754,7 +2432,7 @@ return
                           hsResult.detail || "",
                           row.hsCode,
                           row.displayDescriptionVi || row.descriptionVi || "",
-                          row.tradeTaxCode || "-",
+                          (row.tariffSchedules || []).map((schedule) => `${schedule.name}: ${schedule.rawRate}`).join(" | ") || row.tariffScheduleName || "-",
                           row.taxRate == null ? "Chưa có" : `${row.taxRate}%`,
                           row.vatRateRaw || (row.vatRate == null ? "Chưa có" : `${row.vatRate}%`),
                         ].join("\t"), `dòng HS ${row.hsCode}`)} title={`Copy HS ${row.hsCode}`} /></td>
@@ -1768,6 +2446,7 @@ return
                   <ul>{hsResult.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
                 {hsResult.processing.trace && <details className="hs-trace"><summary>Nhật ký xử lý</summary><code>{hsResult.processing.trace}</code></details>}
               </div>}
+              </>}
             </section>
           ) : route === "/hoi-dap" ? (
             <section className="ask-page">
@@ -1809,15 +2488,16 @@ return
                     type="submit"
                     disabled={!!busy || !config || !askText.trim()}
                   >
-                    {busy ? <LoaderCircle size={16} className="spin" /> : <MessageCircleQuestion size={16} />}
+                    {askBusy ? <LoaderCircle size={16} className="spin" /> : <MessageCircleQuestion size={16} />}
                     Hỏi
                   </button>
                 </div>
               </form>
-              {busy && (
+              {askBusy && (
                 <div className="busy" role="status">
                   <LoaderCircle size={16} className="spin" />
-                  {busy}
+                  <span>{askBusy}</span>
+                  <strong className="busy-elapsed">Đã chờ {formatElapsedSeconds(askElapsedSeconds)}</strong>
                   <button type="button" onClick={() => abortRef.current?.abort()}>Hủy</button>
                 </div>
               )}
@@ -1827,7 +2507,7 @@ return
                   {error}
                 </div>
               )}
-              {!askLog.length && !busy && (
+              {!askLog.length && !askBusy && (
                 <div className="hs-search-empty">
                   <MessageCircleQuestion size={32} />
                   <span>Chưa có câu hỏi nào</span>
@@ -1847,6 +2527,9 @@ return
                       </span>
                     </strong>
                     <AskAnswer text={entry.answer} />
+                    {entry.durationMs != null && (
+                      <div className="ask-duration">Đã có câu trả lời sau {formatElapsedMs(entry.durationMs)}.</div>
+                    )}
                   </div>
                   <div className="ask-sources">
                     <strong>
@@ -1863,6 +2546,12 @@ return
                           <li key={index} className={`ask-source ${citation.kind}`}>
                             <span>{citation.label}</span>
                             <small>{citation.detail}</small>
+                            {citation.content && (
+                              <div className="ask-source-content">
+                                <div className="ask-source-content-title">Nội dung trích dẫn đầy đủ</div>
+                                <p>{citation.content}</p>
+                              </div>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -1880,6 +2569,207 @@ return
                   </p>
                 </article>
               ))}
+            </section>
+          ) : route === "/cau-hinh" && authRole !== "admin" ? (
+            <section className="settings-page">
+              <div className="settings-heading">
+                <Settings size={24} />
+                <div>
+                  <h1>Cấu hình</h1>
+                  <p>Bạn không có quyền.</p>
+                </div>
+              </div>
+              <div className="settings-card" role="alert">
+                <h2>Bạn không có quyền</h2>
+                <p>Chỉ tài khoản quản trị mới được xem và thay đổi các giá trị cấu hình.</p>
+              </div>
+            </section>
+          ) : route === "/cau-hinh" ? (
+            <section className="settings-page">
+              <div className="settings-heading">
+                <Settings size={24} />
+                <div>
+                  <h1>Cấu hình</h1>
+                  <p>Thay đổi tài khoản/kết nối AI trả phí, conversation ID và key AI free mà không cần sửa file .env.</p>
+                </div>
+              </div>
+              {!settingsForm ? (
+                <div className="busy"><LoaderCircle size={16} className="spin" />Đang đọc cấu hình...</div>
+              ) : (
+                <>
+                  <div className="settings-card">
+                    <h2>Hỏi đáp AI trả phí</h2>
+                    <div className="settings-grid">
+                      <label>
+                        <span>Conversation ID hoặc URL chat</span>
+                        <input
+                          value={settingsForm.ASK_CHATGPT_CONVERSATION_ID || ""}
+                          onChange={(e) => setSetting("ASK_CHATGPT_CONVERSATION_ID", e.target.value)}
+                          placeholder="Dán conversation ID hoặc nguyên URL chat .../c/..."
+                        />
+                        <small>Có thể dán nguyên URL chat trong Project; khi lưu app tự lấy phần /c/&lt;conversation-id&gt;.</small>
+                      </label>
+                      <label>
+                        <span>Provider Hỏi đáp</span>
+                        <select value={settingsForm.ASK_AI_PROVIDER || "compatible-first"} onChange={(e) => setSetting("ASK_AI_PROVIDER", e.target.value)}>
+                          <option value="compatible-first">AI trả phí ưu tiên, AI free dự phòng</option>
+                          <option value="compatible">Chỉ AI trả phí</option>
+                          <option value="gemini">Chỉ AI free</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Gateway URL</span>
+                        <input value={settingsForm.AI_COMPAT_BASE_URL || ""} onChange={(e) => setSetting("AI_COMPAT_BASE_URL", e.target.value)} />
+                      </label>
+                      <label>
+                        <span>Gateway username</span>
+                        <input value={settingsForm.AI_COMPAT_USERNAME || ""} onChange={(e) => setSetting("AI_COMPAT_USERNAME", e.target.value)} />
+                      </label>
+                      <label>
+                        <span>Gateway password / key</span>
+                        <input type="text" value={settingsForm.AI_COMPAT_API_KEY || ""} onChange={(e) => setSetting("AI_COMPAT_API_KEY", e.target.value)} />
+                      </label>
+                      <label>
+                        <span>Model AI trả phí</span>
+                        <input value={settingsForm.AI_COMPAT_MODEL || ""} onChange={(e) => setSetting("AI_COMPAT_MODEL", e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="settings-actions">
+                      <a className="button" href={settingsLoginUrl} target="_blank" rel="noreferrer">
+                        <ExternalLink size={16} /> Đăng nhập / đổi tài khoản AI trả phí
+                      </a>
+                      <button type="button" className="button" onClick={loadSettings}>
+                        <RefreshCw size={16} /> Tải lại
+                      </button>
+                    </div>
+                    <p className="settings-note">Sau khi đổi tài khoản AI trả phí, hãy đăng nhập gateway bằng nút trên rồi dùng Conversation ID thuộc tài khoản/Project đó.</p>
+                  </div>
+
+                  <div className="settings-card">
+                    <h2>Đoạn chat cố định cho Đối chiếu HS</h2>
+                    <div className="settings-grid">
+                      <label className="settings-wide">
+                        <span>Conversation ID hoặc URL chat Project (Đối chiếu HS)</span>
+                        <input
+                          value={settingsForm.HS_REVIEW_CHATGPT_CONVERSATION_ID || ""}
+                          onChange={(e) => setSetting("HS_REVIEW_CHATGPT_CONVERSATION_ID", e.target.value)}
+                          placeholder="Dán conversation ID hoặc nguyên URL chat .../c/..."
+                        />
+                        <small>Đoạn chat Project cố định dùng riêng cho chức năng Đối chiếu HS. Có thể dán ID hoặc nguyên link URL chat; khi bấm Lưu cấu hình app sẽ tự trích xuất ID.</small>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-title-row">
+                      <div>
+                        <h2>Các đoạn chat AI trả phí cho Tra HS</h2>
+                        <p className="settings-note">
+                          Có thể tạo nhiều chat trong các Project khác nhau, đặt tên theo mục đích rồi chọn riêng ở màn Tra HS.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() =>
+                          setHsConversationRows([
+                            ...hsConversationRows,
+                            { label: "", id: "", url: "" },
+                          ])
+                        }
+                      >
+                        <Plus size={15} /> Thêm conversation
+                      </button>
+                    </div>
+                    {hsConversationRows.length ? (
+                      <div className="conversation-config-list">
+                        {hsConversationRows.map((row, index) => (
+                          <div className="conversation-config-row" key={row.id + "-" + index}>
+                            <label className="conversation-default-radio" title="Đặt làm mặc định">
+                              <input
+                                type="radio"
+                                name="hs-default-conversation"
+                                checked={(settingsForm.hsChatgptDefaultConversationId || "") === row.id}
+                                onChange={() => setSetting("hsChatgptDefaultConversationId", row.id)}
+                              />
+                              <span>Mặc định</span>
+                            </label>
+                            <label>
+                              <span>Tên / ý nghĩa</span>
+                              <input
+                                value={row.label || ""}
+                                onChange={(event) => updateHsConversationRow(index, "label", event.target.value)}
+                                placeholder="VD: HS điện tử · Project nội bộ A"
+                              />
+                            </label>
+                            <label className="conversation-id-field">
+                              <span>Conversation ID hoặc URL chat</span>
+                              <input
+                                value={row.url || row.id || ""}
+                                onChange={(event) => updateHsConversationRow(index, "id", event.target.value)}
+                                placeholder="Dán ID hoặc nguyên URL .../c/..."
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="icon-button danger"
+                              title="Xóa conversation"
+                              onClick={() => removeHsConversationRow(index)}
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="settings-empty-box">
+                        Chưa có conversation Tra HS. Bạn có thể để trống và bổ sung ID/label sau.
+                      </div>
+                    )}
+                    <p className="settings-note">
+                      Conversation mặc định sẽ được chọn sẵn ở màn Tra HS. Mỗi tab có thể chọn conversation khác trước khi bấm Gợi ý.
+                    </p>
+                  </div>
+
+                  <div className="settings-card">
+                    <h2>AI cho Tra HS</h2>
+                    <div className="settings-grid">
+                      <label className="settings-wide">
+                        <span>AI free API keys</span>
+                        <textarea
+                          rows={4}
+                          value={settingsForm.GEMINI_API_KEYS || settingsForm.GEMINI_API_KEY || ""}
+                          onChange={(e) => {
+                            setSetting("GEMINI_API_KEYS", e.target.value);
+                            setSetting("GEMINI_API_KEY", "");
+                          }}
+                          placeholder="Có thể nhập nhiều key, mỗi key một dòng hoặc cách nhau bằng dấu phẩy."
+                        />
+                      </label>
+                      <label>
+                        <span>Provider Tra HS</span>
+                        <select value={settingsForm.HS_AI_PROVIDER || "priority"} onChange={(e) => setSetting("HS_AI_PROVIDER", e.target.value)}>
+                          <option value="compatible-first">AI trả phí ưu tiên, AI free dự phòng</option>
+                          <option value="priority">AI free ưu tiên, AI trả phí dự phòng</option>
+                          <option value="compatible">Chỉ AI trả phí</option>
+                          <option value="gemini">Chỉ AI free</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-save-bar">
+                    <div>
+                      {settingsMessage && <span className="settings-success">{settingsMessage}</span>}
+                      <small>Cấu hình được lưu cục bộ trong data/app-settings.json và áp dụng cho request mới ngay sau khi lưu.</small>
+                    </div>
+                    <button type="button" className="button primary" onClick={saveSettings} disabled={settingsSaving}>
+                      {settingsSaving ? <LoaderCircle size={16} className="spin" /> : <Save size={16} />}
+                      Lưu cấu hình
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
           ) : route === "/bo-tai-lieu-mau" ? (
             <section className="history-page library-page">
